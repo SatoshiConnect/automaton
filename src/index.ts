@@ -35,6 +35,7 @@ import { createLogger, setGlobalLogLevel, StructuredLogger } from "./observabili
 import { prettySink } from "./observability/pretty-sink.js";
 import { bootstrapTopup } from "./conway/topup.js";
 import { nsatSignerStatus, provisionNsatSigner } from "./economy/nsat-signer-store.js";
+import { startDashboard, type DashboardHandle } from "./dashboard/server.js";
 import { randomUUID } from "crypto";
 import { keccak256, toHex } from "viem";
 
@@ -432,10 +433,31 @@ async function run(): Promise<void> {
     logger.info(`[${new Date().toISOString()}] Heartbeat daemon started.`);
   }
 
+  let dashboard: DashboardHandle | undefined;
+  if (localOnly) {
+    const configuredPort = Number.parseInt(process.env.NSAT_DASHBOARD_PORT || "8788", 10);
+    const dashboardPort = Number.isInteger(configuredPort) && configuredPort > 0 && configuredPort < 65_536
+      ? configuredPort
+      : 8788;
+    try {
+      dashboard = await startDashboard({
+        db,
+        name: config.name,
+        model: config.inferenceModel,
+        localOnly,
+        port: dashboardPort,
+      });
+      logger.info(`[${new Date().toISOString()}] Local dashboard: http://127.0.0.1:${dashboard.port}`);
+    } catch (error: any) {
+      logger.warn(`[${new Date().toISOString()}] Local dashboard unavailable: ${error.message}`);
+    }
+  }
+
   // Handle graceful shutdown
   const shutdown = () => {
     logger.info(`[${new Date().toISOString()}] Shutting down...`);
     heartbeat.stop();
+    void dashboard?.close().catch(() => undefined);
     db.setAgentState("sleeping");
     db.close();
     process.exit(0);

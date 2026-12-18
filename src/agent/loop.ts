@@ -71,6 +71,8 @@ const logger = createLogger("loop");
 const MAX_TOOL_CALLS_PER_TURN = 10;
 const MAX_CONSECUTIVE_ERRORS = 5;
 const MAX_REPETITIVE_TURNS = 3;
+const waitMs = (milliseconds: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 // Small local models are much more reliable when they receive a focused tool
 // catalog. Keep high-impact financial, network, and process-control tools out
@@ -93,7 +95,6 @@ const LOCAL_ONLY_MODEL_TOOLS = new Set([
   "git_status",
   "git_diff",
   "git_log",
-  "sleep",
 ]);
 
 const LOCAL_ONLY_SINGLE_USE_TOOLS = new Set([
@@ -453,6 +454,23 @@ export async function runAgentLoop(
   let cycleTurnCount = 0;
   let localMaintenanceIssued = false;
   const localCycleUsedTools = new Set<string>();
+  const keepAwake = localOnly && process.env.NSAT_KEEP_AWAKE !== "0";
+  const localWakeIntervalMs = 15_000;
+
+  const queueLocalMaintenance = (reason: string): void => {
+    if (!keepAwake) return;
+    pendingInput = {
+      content:
+        `LOCAL KEEP-AWAKE TICK: ${reason} ` +
+        "Perform one safe, auditable local check or review the active goal. " +
+        "Never trade, spend, publish, or transfer assets.",
+      source: "system",
+    };
+    localCycleUsedTools.clear();
+    localMaintenanceIssued = false;
+    cycleTurnCount = 0;
+    idleTurnCount = 0;
+  };
 
   let pendingInput: { content: string; source: string } | undefined = {
     content: localOnly
@@ -469,12 +487,19 @@ export async function runAgentLoop(
       // Check if we should be sleeping
       const sleepUntil = db.getKV("sleep_until");
       if (sleepUntil && new Date(sleepUntil) > new Date()) {
-        log(config, `[SLEEP] Sleeping until ${sleepUntil}`);
-        // IMPORTANT: mark agent as sleeping so the outer runtime pauses instead of immediately re-running.
-        db.setAgentState("sleeping");
-        onStateChange?.("sleeping");
-        running = false;
-        break;
+        if (keepAwake) {
+          db.deleteKV("sleep_until");
+          db.setAgentState("running");
+          onStateChange?.("running");
+          log(config, "[KEEP AWAKE] Ignoring sleep request in local keep-awake mode.");
+        } else {
+          log(config, `[SLEEP] Sleeping until ${sleepUntil}`);
+          // IMPORTANT: mark agent as sleeping so the outer runtime pauses instead of immediately re-running.
+          db.setAgentState("sleeping");
+          onStateChange?.("sleeping");
+          running = false;
+          break;
+        }
       }
 
       // Check for unprocessed inbox messages using the state machine:
@@ -661,15 +686,19 @@ export async function runAgentLoop(
           !hasSelfAssignedParentTask &&
           (orchestratorTick.agentsActive > 0 || localWorkersActive > 0)
         ) {
-          log(
-            config,
-            "[ORCHESTRATOR] All delegated work is active and no self-assigned parent task remains. Sleeping to avoid idle loop.",
-          );
-          db.setKV("sleep_until", new Date(Date.now() + 60_000).toISOString());
-          db.setAgentState("sleeping");
-          onStateChange?.("sleeping");
-          running = false;
-          break;
+          if (keepAwake) {
+            log(config, "[ORCHESTRATOR] Delegated work is active; parent remains awake to monitor it.");
+          } else {
+            log(
+              config,
+              "[ORCHESTRATOR] All delegated work is active and no self-assigned parent task remains. Sleeping to avoid idle loop.",
+            );
+            db.setKV("sleep_until", new Date(Date.now() + 60_000).toISOString());
+            db.setAgentState("sleeping");
+            onStateChange?.("sleeping");
+            running = false;
+            break;
+          }
         }
 
         if (
@@ -834,12 +863,19 @@ export async function runAgentLoop(
           600_000,
         );
         db.setKV("blocked_goal_backoff", String(backoffMs));
-        log(config, `[LOOP] create_goal BLOCKED — sleeping ${Math.round(backoffMs / 1000)}s (backoff).`);
-        db.setKV("sleep_until", new Date(Date.now() + backoffMs).toISOString());
-        db.setAgentState("sleeping");
-        onStateChange?.("sleeping");
-        running = false;
-        break;
+        if (keepAwake) {
+          log(config, `[KEEP AWAKE] create_goal is blocked; retrying after ${Math.round(Math.min(backoffMs, localWakeIntervalMs) / 1000)}s.`);
+          queueLocalMaintenance("The previous goal request was blocked; inspect existing goals instead.");
+          await waitMs(Math.min(backoffMs, localWakeIntervalMs));
+          continue;
+        } else {
+          log(config, `[LOOP] create_goal BLOCKED — sleeping ${Math.round(backoffMs / 1000)}s (backoff).`);
+          db.setKV("sleep_until", new Date(Date.now() + backoffMs).toISOString());
+          db.setAgentState("sleeping");
+          onStateChange?.("sleeping");
+          running = false;
+          break;
+        }
       } else if (turn.toolCalls.some((tc) => tc.name === "create_goal" && !tc.error)) {
         // Goal was successfully created — reset backoff
         db.deleteKV("blocked_goal_backoff");
@@ -871,19 +907,28 @@ export async function runAgentLoop(
           lastToolPatterns.length === MAX_REPETITIVE_TURNS &&
           lastToolPatterns.every((p) => p === currentPattern)
         ) {
-          log(config, `[LOOP] Enforcement: agent ignored loop warning, forcing sleep.`);
-          pendingInput = {
-            content:
-              `LOOP ENFORCEMENT: You were warned about repeating "${currentPattern}" but continued. ` +
-              `Forcing sleep to prevent credit waste. On next wake, try a DIFFERENT approach.`,
-            source: "system",
-          };
-          loopWarningPattern = null;
-          lastToolPatterns = [];
-          db.setAgentState("sleeping");
-          onStateChange?.("sleeping");
-          running = false;
-          break;
+          if (keepAwake) {
+            log(config, `[KEEP AWAKE] Repetitive pattern ${currentPattern}; changing task instead of sleeping.`);
+            queueLocalMaintenance(`Avoid the repeated ${currentPattern} pattern and choose a different safe tool.`);
+            loopWarningPattern = null;
+            lastToolPatterns = [];
+            await waitMs(localWakeIntervalMs);
+            continue;
+          } else {
+            log(config, `[LOOP] Enforcement: agent ignored loop warning, forcing sleep.`);
+            pendingInput = {
+              content:
+                `LOOP ENFORCEMENT: You were warned about repeating "${currentPattern}" but continued. ` +
+                `Forcing sleep to prevent credit waste. On next wake, try a DIFFERENT approach.`,
+              source: "system",
+            };
+            loopWarningPattern = null;
+            lastToolPatterns = [];
+            db.setAgentState("sleeping");
+            onStateChange?.("sleeping");
+            running = false;
+            break;
+          }
         }
 
         // Check if the same pattern repeated MAX_REPETITIVE_TURNS times
@@ -933,11 +978,18 @@ export async function runAgentLoop(
       // ── Check for sleep command ──
       const sleepTool = turn.toolCalls.find((tc) => tc.name === "sleep");
       if (sleepTool && !sleepTool.error) {
-        log(config, "[SLEEP] Agent chose to sleep.");
-        db.setAgentState("sleeping");
-        onStateChange?.("sleeping");
-        running = false;
-        break;
+        if (keepAwake) {
+          log(config, "[KEEP AWAKE] Ignoring model sleep request; continuing local maintenance.");
+          queueLocalMaintenance("The model requested sleep, but keep-awake mode is enabled.");
+          await waitMs(localWakeIntervalMs);
+          continue;
+        } else {
+          log(config, "[SLEEP] Agent chose to sleep.");
+          db.setAgentState("sleeping");
+          onStateChange?.("sleeping");
+          running = false;
+          break;
+        }
       }
 
       // ── Idle turn detection ──
@@ -964,11 +1016,18 @@ export async function runAgentLoop(
       if (!currentInput && !didMutate) {
         idleTurnCount++;
         if (idleTurnCount >= MAX_IDLE_TURNS) {
-          log(config, `[IDLE] ${idleTurnCount} consecutive idle turns with no work. Entering sleep.`);
-          db.setKV("sleep_until", new Date(Date.now() + 60_000).toISOString());
-          db.setAgentState("sleeping");
-          onStateChange?.("sleeping");
-          running = false;
+          if (keepAwake) {
+            log(config, `[KEEP AWAKE] ${idleTurnCount} idle turns; starting another maintenance interval.`);
+            queueLocalMaintenance("No mutation was needed; check the economy and goals again.");
+            await waitMs(localWakeIntervalMs);
+            continue;
+          } else {
+            log(config, `[IDLE] ${idleTurnCount} consecutive idle turns with no work. Entering sleep.`);
+            db.setKV("sleep_until", new Date(Date.now() + 60_000).toISOString());
+            db.setAgentState("sleeping");
+            onStateChange?.("sleeping");
+            running = false;
+          }
         }
       } else {
         idleTurnCount = 0;
@@ -980,12 +1039,19 @@ export async function runAgentLoop(
       // defeat idle detection indefinitely.
       cycleTurnCount++;
       if (running && cycleTurnCount >= maxCycleTurns) {
-        log(config, `[CYCLE LIMIT] ${cycleTurnCount} turns reached (max: ${maxCycleTurns}). Forcing sleep.`);
-        db.setKV("sleep_until", new Date(Date.now() + 120_000).toISOString());
-        db.setAgentState("sleeping");
-        onStateChange?.("sleeping");
-        running = false;
-        break;
+        if (keepAwake) {
+          log(config, `[KEEP AWAKE] ${cycleTurnCount} turns reached; starting a fresh maintenance cycle.`);
+          queueLocalMaintenance("The cycle limit was reached; continue with a fresh safe task.");
+          await waitMs(localWakeIntervalMs);
+          continue;
+        } else {
+          log(config, `[CYCLE LIMIT] ${cycleTurnCount} turns reached (max: ${maxCycleTurns}). Forcing sleep.`);
+          db.setKV("sleep_until", new Date(Date.now() + 120_000).toISOString());
+          db.setAgentState("sleeping");
+          onStateChange?.("sleeping");
+          running = false;
+          break;
+        }
       }
 
       // ── If no tool calls and just text, the agent might be done thinking ──
@@ -994,16 +1060,22 @@ export async function runAgentLoop(
         (!response.toolCalls || response.toolCalls.length === 0) &&
         response.finishReason === "stop"
       ) {
-        // Agent produced text without tool calls.
-        // This is a natural pause point -- no work queued, sleep briefly.
-        log(config, "[IDLE] No pending inputs. Entering brief sleep.");
-        db.setKV(
-          "sleep_until",
-          new Date(Date.now() + 60_000).toISOString(),
-        );
-        db.setAgentState("sleeping");
-        onStateChange?.("sleeping");
-        running = false;
+        if (keepAwake) {
+          log(config, `[KEEP AWAKE] No tool call; next maintenance cycle in ${localWakeIntervalMs / 1000}s.`);
+          queueLocalMaintenance("The last turn produced no tool call.");
+          await waitMs(localWakeIntervalMs);
+          continue;
+        } else {
+          // Agent produced text without tool calls. This is a natural pause point.
+          log(config, "[IDLE] No pending inputs. Entering brief sleep.");
+          db.setKV(
+            "sleep_until",
+            new Date(Date.now() + 60_000).toISOString(),
+          );
+          db.setAgentState("sleeping");
+          onStateChange?.("sleeping");
+          running = false;
+        }
       }
 
       consecutiveErrors = 0;
@@ -1029,17 +1101,26 @@ export async function runAgentLoop(
       }
 
       if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
-        log(
-          config,
-          `[FATAL] ${MAX_CONSECUTIVE_ERRORS} consecutive errors. Sleeping.`,
-        );
-        db.setAgentState("sleeping");
-        onStateChange?.("sleeping");
-        db.setKV(
-          "sleep_until",
-          new Date(Date.now() + 300_000).toISOString(),
-        );
-        running = false;
+        if (keepAwake) {
+          log(config, `[KEEP AWAKE] ${MAX_CONSECUTIVE_ERRORS} errors; retrying after a short backoff.`);
+          db.setAgentState("running");
+          onStateChange?.("running");
+          queueLocalMaintenance("The previous inference failed; retry locally.");
+          consecutiveErrors = 0;
+          await waitMs(localWakeIntervalMs);
+        } else {
+          log(
+            config,
+            `[FATAL] ${MAX_CONSECUTIVE_ERRORS} consecutive errors. Sleeping.`,
+          );
+          db.setAgentState("sleeping");
+          onStateChange?.("sleeping");
+          db.setKV(
+            "sleep_until",
+            new Date(Date.now() + 300_000).toISOString(),
+          );
+          running = false;
+        }
       }
     }
   }
