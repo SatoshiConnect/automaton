@@ -65,6 +65,13 @@ describe("local worker security", () => {
     expect(getLocalWorkerCommandBlock("npm install -g yarn", true)).toContain("blocked");
   });
 
+  it("blocks shell paths outside the explicit workspace allowlist", () => {
+    const root = "/Users/example/Desktop/automaton";
+    expect(getLocalWorkerCommandBlock("printf x > /Users/example/package.json", true, [root])).toContain("outside");
+    expect(getLocalWorkerCommandBlock("cd ../ && touch escaped.txt", true, [root])).toContain("relative paths");
+    expect(getLocalWorkerCommandBlock(`printf x > ${root}/notes.txt`, true, [root])).toBeNull();
+  });
+
   it("rejects false success when an implementation worker reports no work", () => {
     const result = validateWorkerCompletion(task(), success("No changes made; tests were not run."));
     expect(result.success).toBe(false);

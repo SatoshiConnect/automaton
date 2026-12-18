@@ -87,8 +87,15 @@ When calling task_done, provide:
           if (forbidden || isForbiddenCommand(command)) {
             return `Blocked: ${forbidden?.description ?? "Forbidden command pattern"}`;
           }
-          const localOnlyBlock = getLocalWorkerCommandBlock(command, this.context.localOnly ?? false);
+          const localOnlyBlock = getLocalWorkerCommandBlock(
+            command,
+            this.context.localOnly ?? false,
+            this.context.allowedEditRoots ?? [this.context.allowedEditRoot],
+          );
           if (localOnlyBlock) return `Blocked: ${localOnlyBlock}`;
+          if (this.context.localOnly) {
+            return localExec(command, timeoutMs, this.context.allowedEditRoot);
+          }
           try {
             const result = await this.context.conway.exec(command, timeoutMs);
             return formatExecResult(result.stdout ?? "", result.stderr ?? "");

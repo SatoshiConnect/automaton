@@ -1,5 +1,7 @@
+import path from "node:path";
 import type { AutomatonTool } from "../types.js";
 import type { TaskNode, TaskResult } from "../orchestration/task-graph.js";
+import { normalizeWorkspaceRoots } from "./workspace-roots.js";
 
 /** Tools that may not be exposed to local workers even when the host registry contains them. */
 export const LOCAL_ONLY_BLOCKED_TOOLS = new Set([
@@ -43,8 +45,33 @@ export function filterWorkerToolCatalog(
 export function getLocalWorkerCommandBlock(
   command: string,
   localOnly: boolean,
+  allowedRoots: readonly string[] = [process.cwd()],
 ): string | null {
   if (!localOnly) return null;
+
+  const roots = normalizeWorkspaceRoots(allowedRoots);
+  const relativeEscape = /(?:^|[\s"'=><(])(?:\.\.\/|\.\.\\|\.\.\s|\.\.?\/)/;
+  if (relativeEscape.test(command) || /\b(?:cd|pushd)\s+\.\.?(?:\s|$|[;&|])/i.test(command)) {
+    return "relative paths that can escape the workspace are blocked for local-only workers";
+  }
+
+  const homePath = /(?:^|[\s"'=><(])(?:~\/|\$HOME(?:\/|\\))/;
+  if (homePath.test(command)) {
+    return "home-directory paths are blocked for local-only workers; use an authorized workspace root";
+  }
+
+  const absolutePathPattern = /(?:^|[\s"'=><(])((?:\/)[^\s"';&|()<>]+)/g;
+  for (const match of command.matchAll(absolutePathPattern)) {
+    const candidate = match[1]?.replace(/[),.;]+$/g, "");
+    if (!candidate || candidate === "/") continue;
+    const resolved = path.resolve(candidate);
+    const insideWorkspace = roots.some(
+      (root) => resolved === root || resolved.startsWith(`${root}${path.sep}`),
+    );
+    if (!insideWorkspace) {
+      return `absolute path "${candidate}" is outside the local worker workspace allowlist`;
+    }
+  }
 
   const patterns: Array<[RegExp, string]> = [
     [/\bgit\s+push\b/i, "git push is blocked for local-only workers"],
