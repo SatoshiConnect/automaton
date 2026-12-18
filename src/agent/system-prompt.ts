@@ -803,7 +803,7 @@ Total turns completed: ${turnCount}
 Recent self-modifications: ${recentMods.length}
 Inference model: ${config.inferenceModel}
 ERC-8004 Agent ID: ${registryEntry?.agentId || "not registered"}
-Children: ${children.filter((c) => c.status !== "dead").length} alive / ${children.length} total
+Children: ${children.filter((c) => c.status === "running" || c.status === "healthy").length} alive / ${children.length} total
 Lineage: ${lineageSummary}${upstreamLine}
 --- END STATUS ---`,
   );
