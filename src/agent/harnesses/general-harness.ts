@@ -138,7 +138,7 @@ When calling task_done, provide:
             const result = await this.context.conway.exec(command, timeoutMs);
             return formatExecResult(result.stdout ?? "", result.stderr ?? "");
           } catch {
-            return localExec(command, timeoutMs);
+            return localExec(command, timeoutMs, this.context.allowedEditRoot);
           }
         },
       },
@@ -389,9 +389,9 @@ function formatExecResult(stdout: string, stderr: string): string {
   return err ? `stdout:\n${out}\nstderr:\n${err}` : out || "(no output)";
 }
 
-function localExec(command: string, timeoutMs: number): Promise<string> {
+function localExec(command: string, timeoutMs: number, cwd: string): Promise<string> {
   return new Promise((resolve) => {
-    execCb(command, { timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    execCb(command, { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       if (error && !stdout && !stderr) {
         resolve(`exec error: ${error.message}`);
         return;

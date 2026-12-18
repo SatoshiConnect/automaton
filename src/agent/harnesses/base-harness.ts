@@ -57,6 +57,16 @@ export abstract class BaseHarness implements AgentHarness {
       lines.push(`**Dependencies (completed):** ${this.task.dependencies.join(", ")}`);
     }
 
+    const allowedRoots = this.context.allowedEditRoots ?? [this.context.allowedEditRoot];
+    lines.push(
+      "",
+      "## Authorized Workspace Roots",
+      "",
+      "You may inspect or edit only these exact repository roots:",
+      ...allowedRoots.map((root) => `- ${root}`),
+      "Use an absolute path when working in a root other than the first one.",
+    );
+
     const wisdom = this.context.wisdom;
     if (
       wisdom.conventions.length > 0 ||
