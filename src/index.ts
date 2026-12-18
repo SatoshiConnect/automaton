@@ -34,6 +34,7 @@ import { DEFAULT_TREASURY_POLICY } from "./types.js";
 import { createLogger, setGlobalLogLevel, StructuredLogger } from "./observability/logger.js";
 import { prettySink } from "./observability/pretty-sink.js";
 import { bootstrapTopup } from "./conway/topup.js";
+import { nsatSignerStatus, provisionNsatSigner } from "./economy/nsat-signer-store.js";
 import { randomUUID } from "crypto";
 import { keccak256, toHex } from "viem";
 
@@ -61,6 +62,8 @@ Usage:
   automaton --configure    Edit configuration (providers, model, treasury, general)
   automaton --pick-model   Interactively pick the active inference model
   automaton --init         Initialize wallet and config directory
+  automaton --provision-nsat-signer  Ask locally for an NSAT key and encrypt it
+  automaton --nsat-signer-status     Show NSAT signer metadata (never the key)
   automaton --provision    Provision Conway API key via SIWE
   automaton --status       Show current automaton status
   automaton --version      Show version
@@ -92,6 +95,34 @@ Environment:
         configDir: getAutomatonDir(),
       }),
     );
+    process.exit(0);
+  }
+
+  if (args.includes("--provision-nsat-signer")) {
+    const config = loadConfig();
+    const accountId = config?.nsatAccountId || process.env.NSAT_ACCOUNT_ID;
+    const networkId = config?.nsatNetworkId || process.env.NSAT_NETWORK_ID || "NSAT Mainnet ; October 2026 ; bc3098829fffc717";
+    if (!accountId) {
+      logger.error("NSAT account ID is not configured. Set NSAT_ACCOUNT_ID first.");
+      process.exit(1);
+    }
+    try {
+      const result = provisionNsatSigner({ accountId, networkId });
+      logger.info(JSON.stringify(result));
+    } catch (error: any) {
+      logger.error(`NSAT signer provisioning failed: ${error.message}`);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
+
+  if (args.includes("--nsat-signer-status")) {
+    try {
+      logger.info(JSON.stringify(nsatSignerStatus()));
+    } catch (error: any) {
+      logger.error(`NSAT signer status failed: ${error.message}`);
+      process.exit(1);
+    }
     process.exit(0);
   }
 

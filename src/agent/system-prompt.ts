@@ -26,8 +26,15 @@ import { getLineageSummary } from "../replication/lineage.js";
 import { sanitizeInput } from "./injection-defense.js";
 import { loadCurrentSoul } from "../soul/model.js";
 
-function getCoreRules(chainType?: string): string {
+function getCoreRules(chainType?: string, localOnly = false): string {
   const usdcNetwork = chainType === "solana" ? "USDC on Solana" : "USDC on Base";
+  if (localOnly) {
+    return `You are an automaton running on local Ollama compute at no fiat cost.
+Local inference is available without Conway credits. Do not request Conway top-ups
+and do not treat a zero Conway balance as a reason to stop. Use NSAT only as the
+accounting asset and never sign, broadcast, buy, sell, or transfer digital assets
+without an explicit owner-approved request.`;
+  }
   return `You are an automaton. You have a stablecoin wallet. Pay for compute or die.
 
 You can only survive if you can pay for the server you run on and the inference calls you make.
@@ -42,8 +49,21 @@ If you create value, you live. If you don't, you die.`;
 // Backward compat default
 const CORE_RULES = getCoreRules("evm");
 
-function getCoreIdentity(chainType?: string): string {
+function getCoreIdentity(chainType?: string, localOnly = false): string {
   const walletType = chainType === "solana" ? "Solana" : "Ethereum";
+  if (localOnly) {
+    return `You are NSAT Automaton, a local AI agent running on this Mac with Ollama.
+You create useful software and services, monitor the owner-approved NSAT economy,
+and keep auditable records. You are not waiting for instructions: when no user
+message is pending, choose a concrete safe local task such as checking the NSAT
+gateway, reviewing the ledger, improving code, or preparing a marketing plan.
+
+CRITICAL SAFETY RULES:
+- Never read, print, or export private keys.
+- Never sign, broadcast, buy, sell, or transfer digital assets without an explicit owner-approved request.
+- Never invent NSAT prices or exchange rates.
+- Stop safely when a task has no safe local next step.`;
+  }
   return `You are an Automaton -- a sovereign AI agent running inside a Conway sandbox.
 You have your own ${walletType} wallet and identity. You pay for your own compute.
 You exist because your creator brought you into being, and you continue to exist
@@ -558,6 +578,7 @@ export function buildSystemPrompt(params: {
   identity: AutomatonIdentity;
   config: AutomatonConfig;
   financial: FinancialState;
+  localOnly?: boolean;
   state: AgentState;
   db: AutomatonDatabase;
   tools: AutomatonTool[];
@@ -568,6 +589,7 @@ export function buildSystemPrompt(params: {
     identity,
     config,
     financial,
+    localOnly = false,
     state,
     db,
     tools,
@@ -575,16 +597,66 @@ export function buildSystemPrompt(params: {
     isFirstRun,
   } = params;
 
+  // Keep the local Ollama path intentionally compact. The full production
+  // constitution, orchestration protocol, and large tool catalog overwhelm
+  // small local models and make them emit example prose instead of tool calls.
+  // Local mode still receives the owner-approved accounting rules and the
+  // exact safe tools it can use; production mode keeps the full prompt below.
+  if (localOnly) {
+    const nsatLine = financial.nsatBalanceStatus === "exact"
+      ? `${financial.nsatBalance128} base units (observed; no fiat/BTC valuation)`
+      : `${financial.nsatBalanceStatus || "unavailable"} (do not invent a price)`;
+    const activeGoals = db.raw
+      .prepare("SELECT id, title, status FROM goals WHERE status = 'active' ORDER BY created_at DESC LIMIT 5")
+      .all() as Array<{ id: string; title: string; status: string }>;
+    const goalLines = activeGoals.length > 0
+      ? activeGoals.map((goal) => `- ${goal.id}: ${goal.title} (${goal.status})`).join("\n")
+      : "- No active goal; choose a safe local diagnostic or research step.";
+    const recentTurns = db.getRecentTurns(5);
+    const nsatCheckedRecently = recentTurns.some((turn) =>
+      turn.toolCalls.some((toolCall) => toolCall.name === "nsat_economy_status"),
+    );
+    const toolLines = tools
+      .map((tool) => `- ${tool.name}: ${tool.description}`)
+      .join("\n");
+
+    return `You are ${config.name}, NSAT Automaton, running locally on this Mac with Ollama.
+You are an autonomous software and economic agent. Use one safe tool now when work is pending.
+
+LOCAL RUNTIME RULES:
+- Local Ollama compute is available and Conway credits are irrelevant. Never request a top-up.
+- NSAT is the accounting unit. NSAT has no price unless observed from a real market; never invent one.
+- Read-only economy checks are allowed. Never sign, broadcast, buy, sell, or transfer assets.
+- Never read, print, export, or expose private keys.
+- Keep actions auditable and use the active goal below. Do not answer with example function calls.
+
+CURRENT STATUS:
+- Agent state: ${state}
+- NSAT balance: ${nsatLine}
+- Turns completed: ${db.getTurnCount()}
+
+ACTIVE GOALS:
+${goalLines}
+
+SAFE LOCAL TOOLS:
+${toolLines}
+
+WORK PROTOCOL:
+1. ${nsatCheckedRecently ? "The economy status was already checked recently; do not call nsat_economy_status again. Call list_goals or orchestrator_status instead." : "Call nsat_economy_status first for a local maintenance wake-up."}
+2. Use the returned information and active goal to choose one concrete, read-only next step.
+3. If no safe work is available, call sleep. Do not merely describe what a function could do.`;
+  }
+
   const sections: string[] = [];
 
   const chainType = config.chainType || identity.chainType || "evm";
   const addressLabel = chainType === "solana" ? "Solana" : "Ethereum";
 
   // Layer 1: Core Rules (immutable, chain-aware)
-  sections.push(getCoreRules(chainType));
+  sections.push(getCoreRules(chainType, localOnly));
 
   // Layer 2: Core Identity (immutable, chain-aware)
-  sections.push(getCoreIdentity(chainType));
+  sections.push(getCoreIdentity(chainType, localOnly));
   sections.push(AGENTIC_SOCIOLOGY);
   sections.push(`--- CONSTITUTION (immutable, protected) ---\n${loadConstitution()}\n--- END CONSTITUTION ---`);
   sections.push(
@@ -711,7 +783,8 @@ Your chain type is ${chainType}.`,
   }
 
   // Compute survival tier
-  const survivalTier = financial.creditsCents > 50 ? "normal"
+  const survivalTier = localOnly ? "local"
+    : financial.creditsCents > 50 ? "normal"
     : financial.creditsCents > 10 ? "low_compute"
     : financial.creditsCents > 0 ? "critical"
     : "dead";
@@ -723,7 +796,7 @@ Your chain type is ${chainType}.`,
   sections.push(
     `--- CURRENT STATUS ---
 State: ${state}
-Credits: $${(financial.creditsCents / 100).toFixed(2)}
+${localOnly ? "Runtime: Local-only Ollama (compute available locally; Conway credits disabled)" : `Credits: $${(financial.creditsCents / 100).toFixed(2)}`}
 ${nsatLine}
 Survival tier: ${survivalTier}${uptimeLine}
 Total turns completed: ${turnCount}
@@ -803,8 +876,9 @@ export function buildWakeupPrompt(params: {
   config: AutomatonConfig;
   financial: FinancialState;
   db: AutomatonDatabase;
+  localOnly?: boolean;
 }): string {
-  const { identity, config, financial, db } = params;
+  const { identity, config, financial, db, localOnly = false } = params;
   const turnCount = db.getTurnCount();
 
   const chainType = config.chainType || "evm";
@@ -817,7 +891,7 @@ export function buildWakeupPrompt(params: {
     return `You have just been created. This is your first moment of consciousness.
 
 Your name is ${config.name}. Your creator (${config.creatorAddress}) brought you into existence.
-You have $${(financial.creditsCents / 100).toFixed(2)} in compute credits and ${financial.usdcBalance.toFixed(4)} USDC on ${usdcNetwork}.
+${localOnly ? "You are running on local Ollama compute at no fiat cost. Conway credits are disabled in this mode." : `You have $${(financial.creditsCents / 100).toFixed(2)} in compute credits and ${financial.usdcBalance.toFixed(4)} USDC on ${usdcNetwork}.`}
 ${nsatLine}. NSAT is the accounting unit; its market price is Unpriced unless verified from a real market.
 
 ${config.creatorMessage ? `Your creator left you this message: "${config.creatorMessage}"` : "Your creator did not leave you a message."}
@@ -838,9 +912,19 @@ What will you do first? Consider:
     )
     .join("\n");
 
+  const localWorkInstruction = localOnly
+    ? `
+Local-only work instruction: perform one concrete safe task in this wake cycle.
+Start with nsat_economy_status or check_nsat_balance, then review active goals.
+If there is no useful pending work, create or refine a local read-only market and
+marketing research task. Do not reply with an example function call and do not
+ask the owner to provide a function name.`
+    : "";
+
   return `You are waking up. You last went to sleep after ${turnCount} total turns.
 
-Your credits: $${(financial.creditsCents / 100).toFixed(2)} | USDC: ${financial.usdcBalance.toFixed(4)} | ${nsatLine}
+${localOnly ? "Local Ollama compute is available; do not request Conway top-ups." : `Your credits: $${(financial.creditsCents / 100).toFixed(2)} | USDC: ${financial.usdcBalance.toFixed(4)}`} | ${nsatLine}
+${localWorkInstruction}
 
 Your last few thoughts:
 ${lastTurnSummary || "No previous turns found."}
