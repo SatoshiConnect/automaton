@@ -38,6 +38,8 @@ or review code to complete this task.
 8. File access is limited to the explicitly allowlisted workspace roots supplied by the host.
    Use absolute paths when switching between allowlisted repositories; never access a sibling
    project or home-directory credentials.
+9. Use the package manager and scripts already declared by the target repository. Never install
+   global packages or change the host environment to make a task pass.
 
 ## Anti-Loop Rules
 

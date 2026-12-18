@@ -50,6 +50,8 @@ export function getLocalWorkerCommandBlock(
     [/\b(?:gh|hub)\s+(?:pr|issue|release|workflow)\b/i, "GitHub mutation commands are blocked for local-only workers"],
     [/\bnpm\s+publish\b/i, "package publishing is blocked for local-only workers"],
     [/\b(?:docker\s+push|vercel\s+(?:deploy|--prod)|flyctl\s+deploy|netlify\s+deploy)\b/i, "deployment commands are blocked for local-only workers"],
+    [/\b(?:npm|pnpm|yarn|pip)\s+(?:install|add)\b.*(?:-g|--global)\b/i, "global package installation is blocked for local-only workers"],
+    [/\b(?:brew\s+install|corepack\s+enable)\b/i, "host-level package manager changes are blocked for local-only workers"],
     [/\b(?:ssh|scp|sftp|rsync)\b/i, "remote shell and file-copy commands are blocked for local-only workers"],
     [/\blaunchctl\b/i, "service installation and control are blocked for local-only workers"],
     [/(?:curl|wget)\b.*(?:\s-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|\s(?:-d|--data(?:[-=]|\s)))/i, "HTTP mutation requests are blocked for local-only workers"],

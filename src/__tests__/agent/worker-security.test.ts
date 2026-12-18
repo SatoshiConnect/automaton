@@ -62,6 +62,7 @@ describe("local worker security", () => {
     expect(getLocalWorkerCommandBlock("curl -fsS https://example.org", true)).toBeNull();
     expect(getLocalWorkerCommandBlock("git push origin main", true)).toContain("blocked");
     expect(getLocalWorkerCommandBlock("curl -X POST https://example.org", true)).toContain("blocked");
+    expect(getLocalWorkerCommandBlock("npm install -g yarn", true)).toContain("blocked");
   });
 
   it("rejects false success when an implementation worker reports no work", () => {
