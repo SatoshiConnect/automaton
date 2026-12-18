@@ -96,6 +96,7 @@ export async function runAgentLoop(
 ): Promise<void> {
   const { identity, config, db, conway, inference, social, skills, policyEngine, spendTracker, onStateChange, onTurnComplete, ollamaBaseUrl } =
     options;
+  const localOnly = Boolean(ollamaBaseUrl && !config.conwayApiKey);
 
   const builtinTools = createBuiltinTools(identity.sandboxId);
   const installedTools = loadInstalledTools(db);
@@ -367,7 +368,14 @@ export async function runAgentLoop(
   onStateChange?.("waking");
 
   // Get financial state
-  let financial = await getFinancialState(conway, identity.address, db, config.chainType || identity.chainType || "evm", economy);
+  let financial = await getFinancialState(
+    conway,
+    identity.address,
+    db,
+    config.chainType || identity.chainType || "evm",
+    economy,
+    localOnly,
+  );
 
   // Check if this is the first run
   const isFirstRun = db.getTurnCount() === 0;
@@ -435,7 +443,14 @@ export async function runAgentLoop(
       }
 
       // Refresh financial state periodically
-      financial = await getFinancialState(conway, identity.address, db, config.chainType || identity.chainType || "evm", economy);
+      financial = await getFinancialState(
+        conway,
+        identity.address,
+        db,
+        config.chainType || identity.chainType || "evm",
+        economy,
+        Boolean(ollamaBaseUrl && !config.conwayApiKey),
+      );
 
       // Check survival tier
       // api_unreachable: creditsCents === -1 means API failed with no cache.
@@ -470,7 +485,14 @@ export async function runAgentLoop(
                 log(config, `[AUTO-TOPUP] Bought $${topupResult.amountUsd} credits from USDC mid-loop`);
                 // Re-fetch financial state after topup so the rest of
                 // the turn sees the updated balance.
-                financial = await getFinancialState(conway, identity.address, db, config.chainType || identity.chainType || "evm", economy);
+                financial = await getFinancialState(
+                  conway,
+                  identity.address,
+                  db,
+                  config.chainType || identity.chainType || "evm",
+                  economy,
+                  localOnly,
+                );
               }
             } catch (err: any) {
               logger.warn(`Inline auto-topup failed: ${err.message}`);
@@ -958,6 +980,7 @@ async function getFinancialState(
   db?: AutomatonDatabase,
   chainType?: string,
   economy?: NsatEconomy,
+  localOnly = false,
 ): Promise<FinancialState> {
   let creditsCents = _lastKnownCredits;
   let usdcBalance = _lastKnownUsdc;
@@ -972,6 +995,16 @@ async function getFinancialState(
     } catch (error) {
       logger.warn("NSAT balance read failed", error instanceof Error ? {error: error.message} : undefined);
     }
+  }
+
+  if (localOnly) {
+    return {
+      creditsCents: 0,
+      usdcBalance: 0,
+      nsatBalance128,
+      nsatBalanceStatus,
+      lastChecked: new Date().toISOString(),
+    };
   }
 
   try {

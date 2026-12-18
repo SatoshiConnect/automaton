@@ -195,6 +195,25 @@ export class InferenceRouter {
     };
 
     const tierRank = TIER_ORDER[tier] ?? 0;
+    const strategy = this.budget.config;
+
+    // Local Ollama models are free and must win over the paid static matrix
+    // when explicitly configured as the strategy. This keeps local-only
+    // installations from silently routing to Conway/OpenAI fallbacks.
+    const localPreferredIds = [
+      tier === "critical" || tier === "dead"
+        ? strategy.criticalModel
+        : strategy.inferenceModel,
+      strategy.lowComputeModel,
+      strategy.inferenceModel,
+    ];
+    for (const modelId of localPreferredIds) {
+      if (!modelId) continue;
+      const entry = this.registry.get(modelId);
+      if (entry?.enabled && entry.provider === "ollama") {
+        return entry;
+      }
+    }
 
     // 1. Try routing-matrix candidates
     const preference = this.getPreference(tier, taskType);
@@ -209,7 +228,6 @@ export class InferenceRouter {
 
     // 2. Fall back to user-configured models.
     //    This handles local/Ollama setups where routing-matrix models are absent.
-    const strategy = this.budget.config;
     const fallbackIds: (string | undefined)[] =
       tier === "critical" || tier === "dead"
         ? [strategy.criticalModel, strategy.inferenceModel, strategy.lowComputeModel]
