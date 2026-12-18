@@ -81,4 +81,16 @@ describe("local worker security", () => {
     );
     expect(result.success).toBe(true);
   });
+
+  it("rejects a test task without successful test evidence", () => {
+    const result = validateWorkerCompletion(
+      task({
+        title: "Run unit tests",
+        description: "Run the test suite and report results",
+        agentRole: "tester",
+      }),
+      success("Completed initial setup. yarn: command not found."),
+    );
+    expect(result.success).toBe(false);
+  });
 });
