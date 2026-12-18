@@ -292,7 +292,10 @@ export function createBuiltinTools(sandboxId: string): AutomatonTool[] {
       category: "financial",
       riskLevel: "safe",
       parameters: {type: "object", properties: {}},
-      execute: async (_args, ctx) => JSON.stringify(ctx.economy?.snapshot() ?? {accountingAsset: "NSAT", status: "unconfigured"}, null, 2),
+      execute: async (_args, ctx) => {
+        if (ctx.economy) await ctx.economy.refreshMarketObservations();
+        return JSON.stringify(ctx.economy?.snapshot() ?? {accountingAsset: "NSAT", status: "unconfigured"}, null, 2);
+      },
     },
     {
       name: "read_market_quote",

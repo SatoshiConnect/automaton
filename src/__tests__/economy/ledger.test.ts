@@ -33,4 +33,29 @@ describe("NSAT economy ledger", () => {
     const request = economy.request({type: "expense", asset: "NSAT", amount: 1, reference: "compute"});
     expect(() => economy.approve(request.id, "owner")).toThrow("Insufficient");
   });
+
+  it("refreshes only verifiable crypto markets and keeps NSAT Unpriced", async () => {
+    const observedAt = new Date().toISOString();
+    const economy = new NsatEconomy(fakeDb(), {
+      marketAdapter: {
+        name: "test-read-only",
+        getQuote: async (base, quote) => ({
+          base,
+          quote,
+          price: base === "BTC" ? "100" : "10",
+          source: "https://market.example/quote",
+          observedAt,
+          liquidity: {status: "verified", notional: "1000"},
+        }),
+        getLiquidity: async () => ({status: "verified", notional: "1000"}),
+      },
+    });
+
+    const quotes = await economy.refreshMarketObservations();
+
+    expect(quotes).toHaveLength(2);
+    expect(economy.snapshot().market.BTC.status).toBe("Verified");
+    expect(economy.snapshot().market.ETH.status).toBe("Verified");
+    expect(economy.snapshot().market.NSAT.status).toBe("Unpriced");
+  });
 });

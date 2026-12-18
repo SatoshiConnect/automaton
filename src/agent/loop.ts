@@ -157,16 +157,17 @@ export async function runAgentLoop(
   const installedTools = loadInstalledTools(db);
   const tools = [...builtinTools, ...installedTools];
   const modelTools = getModelTools(tools, localOnly);
+  const marketAdapter = process.env.NSAT_MARKET_DATA === "0"
+    ? undefined
+    : new CoinbaseReadOnlyAdapter({ baseUrl: process.env.NSAT_MARKET_API_URL });
   const economy = new NsatEconomy(db, {
     mode: config.economyMode,
     ownerIds: config.economyOwnerIds,
     gatewayUrl: config.nsatGatewayUrl,
     accountId: config.nsatAccountId,
     expectedNetworkId: config.nsatNetworkId,
+    marketAdapter,
   });
-  const marketAdapter = process.env.NSAT_MARKET_DATA === "0"
-    ? undefined
-    : new CoinbaseReadOnlyAdapter({ baseUrl: process.env.NSAT_MARKET_API_URL });
   const toolContext: ToolContext = {
     identity,
     config,

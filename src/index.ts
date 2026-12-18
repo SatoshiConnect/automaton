@@ -11,7 +11,7 @@ import fs from "fs";
 import path from "path";
 import { getWallet, getAutomatonDir } from "./identity/wallet.js";
 import { provision, loadApiKeyFromConfig } from "./identity/provision.js";
-import { loadConfig, resolvePath } from "./config.js";
+import { loadConfig, resolvePath, saveConfig } from "./config.js";
 import { createDatabase } from "./state/database.js";
 import { createConwayClient } from "./conway/client.js";
 import { createInferenceClient } from "./conway/inference.js";
@@ -339,6 +339,9 @@ async function run(): Promise<void> {
         lowComputeModel: localPolicy.lowComputeModel,
         criticalModel: localPolicy.criticalModel,
       };
+      if (localPolicy.changed) {
+        saveConfig(config);
+      }
       logger.info(
         `[${new Date().toISOString()}] Local model policy: primary=${localPolicy.primaryModel}, fallback=${localPolicy.lowComputeModel} (${localPolicy.reason})`,
       );
