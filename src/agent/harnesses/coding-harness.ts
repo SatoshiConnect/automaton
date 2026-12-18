@@ -8,6 +8,7 @@ import type { HarnessTool } from "../harness-types.js";
 import { getForbiddenCommandMatch, isForbiddenCommand } from "../policy-rules/command-safety.js";
 import { isSensitiveFile } from "../policy-rules/path-protection.js";
 import { confineToWorkspace as confineToAllowedWorkspace } from "../workspace-roots.js";
+import { getLocalWorkerCommandBlock } from "../worker-security.js";
 
 const MAX_EXEC_TIMEOUT_MS = 60_000;
 const MAX_READ_SIZE = 20_000;
@@ -84,6 +85,8 @@ When calling task_done, provide:
           if (forbidden || isForbiddenCommand(command)) {
             return `Blocked: ${forbidden?.description ?? "Forbidden command pattern"}`;
           }
+          const localOnlyBlock = getLocalWorkerCommandBlock(command, this.context.localOnly ?? false);
+          if (localOnlyBlock) return `Blocked: ${localOnlyBlock}`;
           try {
             const result = await this.context.conway.exec(command, timeoutMs);
             return formatExecResult(result.stdout ?? "", result.stderr ?? "");

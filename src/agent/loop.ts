@@ -67,6 +67,7 @@ import { UnifiedInferenceClient } from "../inference/inference-client.js";
 import { isIdleOnlyTool } from "./idle-only-tools.js";
 import { NsatEconomy } from "../economy/ledger.js";
 import { getConfiguredWorkspaceRoots } from "./workspace-roots.js";
+import { ensureAutonomousBacklogGoal } from "../orchestration/autonomous-backlog.js";
 
 const logger = createLogger("loop");
 const MAX_TOOL_CALLS_PER_TURN = 10;
@@ -255,6 +256,7 @@ export async function runAgentLoop(
         config,
         allowedEditRoot: process.cwd(),
         allowedEditRoots: getConfiguredWorkspaceRoots(process.cwd()),
+        localOnly,
         tools,
         toolContext,
         policyEngine,
@@ -673,6 +675,15 @@ export async function runAgentLoop(
       }
 
       if (orchestrator) {
+        if (localOnly) {
+          const backlog = ensureAutonomousBacklogGoal(
+            db.raw,
+            getConfiguredWorkspaceRoots(process.cwd()),
+          );
+          if (backlog.status === "created") {
+            log(config, `[BACKLOG] Created bounded autonomous goal: ${backlog.title}`);
+          }
+        }
         const orchestratorTick = await orchestrator.tick();
         db.setKV("orchestrator.last_tick", JSON.stringify(orchestratorTick));
         const localWorkersActive = workerPool?.getActiveCount() ?? 0;

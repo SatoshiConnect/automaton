@@ -39,6 +39,8 @@ export interface HarnessContext {
   allowedEditRoot: string;
   /** Additional exact roots for explicitly allowlisted repositories. */
   allowedEditRoots?: string[];
+  /** True when the worker runs without Conway and must use local-only policy. */
+  localOnly?: boolean;
   workspace: AgentWorkspace;
   identity: AutomatonIdentity;
   config: AutomatonConfig;

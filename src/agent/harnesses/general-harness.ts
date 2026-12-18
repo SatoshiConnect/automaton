@@ -10,6 +10,7 @@ import { executeTool } from "../tools.js";
 import { getForbiddenCommandMatch, isForbiddenCommand } from "../policy-rules/command-safety.js";
 import { isSensitiveFile } from "../policy-rules/path-protection.js";
 import { confineToWorkspace as confineToAllowedWorkspace } from "../workspace-roots.js";
+import { getLocalWorkerCommandBlock, LOCAL_ONLY_BLOCKED_TOOLS } from "../worker-security.js";
 
 const MAX_EXEC_TIMEOUT_MS = 30_000;
 const MAX_READ_SIZE = 10_000;
@@ -134,6 +135,8 @@ When calling task_done, provide:
           if (forbidden || isForbiddenCommand(command)) {
             return `Blocked: ${forbidden?.description ?? "Forbidden command pattern detected"}`;
           }
+          const localOnlyBlock = getLocalWorkerCommandBlock(command, this.context.localOnly ?? false);
+          if (localOnlyBlock) return `Blocked: ${localOnlyBlock}`;
           try {
             const result = await this.context.conway.exec(command, timeoutMs);
             return formatExecResult(result.stdout ?? "", result.stderr ?? "");
@@ -291,6 +294,7 @@ When calling task_done, provide:
     ]);
     const wrappedTools = toolCatalog
       .filter((tool) => GENERAL_WRAPPED_TOOL_ALLOWLIST.has(tool.name))
+      .filter((tool) => !(this.context.localOnly && LOCAL_ONLY_BLOCKED_TOOLS.has(tool.name)))
       .filter((tool) => !reservedToolNames.has(tool.name))
       .map((tool) => this.createWrappedTool(tool, toolCatalog));
 

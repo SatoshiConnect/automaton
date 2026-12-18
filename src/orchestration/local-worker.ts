@@ -26,6 +26,7 @@ import type {
 import type { Database } from "better-sqlite3";
 import type { PolicyEngine } from "../agent/policy-engine.js";
 import { getConfiguredWorkspaceRoots, normalizeWorkspaceRoots } from "../agent/workspace-roots.js";
+import { filterWorkerToolCatalog, validateWorkerCompletion } from "../agent/worker-security.js";
 
 const logger = createLogger("orchestration.local-worker");
 const DEFAULT_ALLOWED_EDIT_ROOT = process.cwd();
@@ -40,6 +41,7 @@ interface LocalWorkerConfig {
   config: AutomatonConfig;
   allowedEditRoot?: string;
   allowedEditRoots?: string[];
+  localOnly?: boolean;
   tools?: AutomatonTool[];
   toolContext?: ToolContext;
   policyEngine?: PolicyEngine;
@@ -118,11 +120,13 @@ export class LocalWorkerPool {
         ?? (this.config.allowedEditRoot ? [this.config.allowedEditRoot] : getConfiguredWorkspaceRoots(DEFAULT_ALLOWED_EDIT_ROOT)),
     );
     const allowedEditRoot = allowedEditRoots[0];
+    const workerTools = filterWorkerToolCatalog(this.config.tools ?? [], this.config.localOnly ?? false);
     const workerIdentity = createWorkerIdentity(this.config.identity, workerId, task.agentRole);
     const context: HarnessContext = {
       workspaceRoot: workspace.basePath,
       allowedEditRoot,
       allowedEditRoots,
+      localOnly: this.config.localOnly,
       workspace,
       identity: workerIdentity,
       config: this.config.config,
@@ -135,7 +139,7 @@ export class LocalWorkerPool {
       wisdom: buildWisdomFromGoal(this.config.db, task.goalId, workspace),
       abortSignal: signal,
       goalId: task.goalId,
-      toolCatalog: this.config.tools,
+      toolCatalog: workerTools,
       toolContext: this.config.toolContext
         ? {
             ...this.config.toolContext,
@@ -160,7 +164,7 @@ export class LocalWorkerPool {
 
     try {
       await harness.initialize(task, context);
-      const result = await harness.execute();
+      const result = validateWorkerCompletion(task, await harness.execute());
 
       if (result.success) {
         completeTask(this.config.db, task.id, result);
