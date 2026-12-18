@@ -64,7 +64,9 @@ export abstract class BaseHarness implements AgentHarness {
       "",
       "You may inspect or edit only these exact repository roots:",
       ...allowedRoots.map((root) => `- ${root}`),
+      "The first root is the current repository; do not prefix it with its own directory name again.",
       "Use an absolute path when working in a root other than the first one.",
+      "Do not create nested directories named after an authorized root; use the root path exactly.",
     );
 
     const wisdom = this.context.wisdom;
