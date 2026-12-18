@@ -16,6 +16,8 @@ import {
   createTestConfig,
 } from "./mocks.js";
 import type { AutomatonDatabase, ToolContext, AutomatonTool, RiskLevel } from "../types.js";
+import { createGoal } from "../orchestration/task-graph.js";
+import { insertTask } from "../state/database.js";
 
 // Mock erc8004.js to avoid ABI parse error
 vi.mock("../registry/erc8004.js", () => ({
@@ -661,5 +663,43 @@ describe("package install inline validation", () => {
     const tool = tools.find((t) => t.name === "install_npm_package")!;
     await tool.execute({ package: "@conway/automaton" }, ctx);
     expect(conway.execCalls.length).toBe(1);
+  });
+});
+
+describe("orchestration completion ownership", () => {
+  it("does not let the parent resolve a task assigned to a local worker", async () => {
+    const tools = createBuiltinTools("test-sandbox-id");
+    const db = createTestDb();
+    const conway = new MockConwayClient();
+    const ctx: ToolContext = {
+      identity: createTestIdentity(),
+      config: createTestConfig(),
+      db,
+      conway,
+      inference: new MockInferenceClient(),
+    };
+
+    try {
+      const goal = createGoal(db.raw, "Worker goal", "Worker goal description");
+      const taskId = insertTask(db.raw, {
+        goalId: goal.id,
+        title: "Worker task",
+        description: "Task assigned to a local worker",
+        status: "assigned",
+        assignedTo: "local://worker-1",
+      });
+      const completeTaskTool = tools.find((tool) => tool.name === "complete_task");
+      expect(completeTaskTool).toBeDefined();
+
+      const result = await completeTaskTool!.execute(
+        { task_id: taskId, output: "parent attempted to resolve" },
+        ctx,
+      );
+
+      expect(result).toContain("assigned to an active local worker");
+      expect(db.raw.prepare("SELECT status FROM task_graph WHERE id = ?").get(taskId)).toEqual({ status: "assigned" });
+    } finally {
+      db.close();
+    }
   });
 });

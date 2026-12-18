@@ -94,4 +94,16 @@ describe("local worker security", () => {
     );
     expect(result.success).toBe(false);
   });
+
+  it("rejects a test task when the shell reports a missing command or path", () => {
+    const result = validateWorkerCompletion(
+      task({
+        title: "Validate the implementation",
+        description: "Run the repository test suite and report results",
+        agentRole: "tester",
+      }),
+      success("/bin/sh: yarn: No such file or directory\nTest run aborted."),
+    );
+    expect(result.success).toBe(false);
+  });
 });

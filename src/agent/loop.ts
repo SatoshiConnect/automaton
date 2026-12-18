@@ -64,8 +64,10 @@ import { HarnessRegistry } from "./harness-registry.js";
 import { createWorkerInferenceBridge } from "./worker-inference-bridge.js";
 import { ProviderRegistry } from "../inference/provider-registry.js";
 import { UnifiedInferenceClient } from "../inference/inference-client.js";
+import { resolveLocalModelPolicy } from "../inference/local-model-policy.js";
 import { isIdleOnlyTool } from "./idle-only-tools.js";
 import { NsatEconomy } from "../economy/ledger.js";
+import { CoinbaseReadOnlyAdapter } from "../economy/coinbase-adapter.js";
 import { getConfiguredWorkspaceRoots } from "./workspace-roots.js";
 import { ensureAutonomousBacklogGoal } from "../orchestration/autonomous-backlog.js";
 
@@ -82,6 +84,7 @@ const waitMs = (milliseconds: number): Promise<void> =>
 // explicit owner-approved operations.
 const LOCAL_ONLY_MODEL_TOOLS = new Set([
   "nsat_economy_status",
+  "read_market_quote",
   "check_nsat_balance",
   "list_goals",
   "get_plan",
@@ -101,6 +104,7 @@ const LOCAL_ONLY_MODEL_TOOLS = new Set([
 
 const LOCAL_ONLY_SINGLE_USE_TOOLS = new Set([
   "nsat_economy_status",
+  "read_market_quote",
   "check_nsat_balance",
   "list_goals",
   "get_plan",
@@ -160,6 +164,9 @@ export async function runAgentLoop(
     accountId: config.nsatAccountId,
     expectedNetworkId: config.nsatNetworkId,
   });
+  const marketAdapter = process.env.NSAT_MARKET_DATA === "0"
+    ? undefined
+    : new CoinbaseReadOnlyAdapter({ baseUrl: process.env.NSAT_MARKET_API_URL });
   const toolContext: ToolContext = {
     identity,
     config,
@@ -168,6 +175,7 @@ export async function runAgentLoop(
     inference,
     social,
     economy,
+    marketAdapter,
   };
 
   // Initialize inference router (Phase 2.3)
@@ -181,7 +189,24 @@ export async function runAgentLoop(
   // Discover Ollama models if configured
   if (ollamaBaseUrl) {
     const { discoverOllamaModels } = await import("../ollama/discover.js");
-    await discoverOllamaModels(ollamaBaseUrl, db.raw);
+    const discoveredModels = await discoverOllamaModels(ollamaBaseUrl, db.raw);
+    if (discoveredModels.length > 0) {
+      const localPolicy = resolveLocalModelPolicy({
+        installedModelIds: discoveredModels,
+        configuredPrimaryModel: config.inferenceModel,
+        strategy: modelStrategyConfig,
+      });
+      config.inferenceModel = localPolicy.primaryModel;
+      config.modelStrategy = {
+        ...modelStrategyConfig,
+        inferenceModel: localPolicy.primaryModel,
+        lowComputeModel: localPolicy.lowComputeModel,
+        criticalModel: localPolicy.criticalModel,
+      };
+      modelStrategyConfig.inferenceModel = localPolicy.primaryModel;
+      modelStrategyConfig.lowComputeModel = localPolicy.lowComputeModel;
+      modelStrategyConfig.criticalModel = localPolicy.criticalModel;
+    }
   }
   const budgetTracker = new InferenceBudgetTracker(db.raw, modelStrategyConfig);
   const inferenceRouter = new InferenceRouter(db.raw, modelRegistry, budgetTracker);

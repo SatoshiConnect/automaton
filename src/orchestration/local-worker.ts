@@ -14,6 +14,7 @@ import { HarnessRegistry } from "../agent/harness-registry.js";
 import { completeTask, failTask } from "./task-graph.js";
 import type { TaskNode } from "./task-graph.js";
 import { AgentWorkspace } from "./workspace.js";
+import { getTaskById } from "../state/database.js";
 import type {
   AutomatonConfig,
   AutomatonIdentity,
@@ -176,6 +177,15 @@ export class LocalWorkerPool {
       const result = validateWorkerCompletion(task, await harness.execute());
 
       if (result.success) {
+        const currentTask = getTaskById(this.config.db, task.id);
+        if (currentTask && ["completed", "failed", "cancelled"].includes(currentTask.status)) {
+          logger.warn("Local worker finished after task was already resolved; preserving terminal result", {
+            workerId,
+            taskId: task.id,
+            status: currentTask.status,
+          });
+          return;
+        }
         completeTask(this.config.db, task.id, result);
         logger.info("Local worker completed task", {
           workerId,
@@ -196,6 +206,16 @@ export class LocalWorkerPool {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const currentTask = getTaskById(this.config.db, task.id);
+      if (currentTask && ["completed", "failed", "cancelled"].includes(currentTask.status)) {
+        logger.warn("Local worker error arrived after task was already resolved", {
+          workerId,
+          taskId: task.id,
+          status: currentTask.status,
+          error: message,
+        });
+        return;
+      }
       logger.error(`[WORKER ${workerId}] Harness execution failed: ${message}`);
       failTask(this.config.db, task.id, message, true);
     }

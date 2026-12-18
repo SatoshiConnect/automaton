@@ -75,7 +75,7 @@ export function validateWorkerCompletion(task: TaskNode, result: TaskResult): Ta
 
   const text = `${task.title}\n${task.description}\n${result.output}`.toLowerCase();
   const negativeEvidence = /(?:no (?:files?|code|changes?|tests?) (?:were )?(?:modified|made|run)|unable to proceed|loop detected|could not complete|not possible|not run)/i.test(text);
-  const failedEvidence = /(?:command not found|fatal:|\berror\b|\bfailed\b|no tests?)/i.test(result.output);
+  const failedEvidence = /(?:command not found|no such file or directory|enoent|\/bin\/sh:|fatal:|\berror\b|\bfailed\b|no tests?)/i.test(result.output);
   const role = (task.agentRole ?? "").toLowerCase();
   const implementationTask = /(?:implement|improve|fix|refactor|add|patch|build)/i.test(`${task.title} ${task.description}`)
     && /(?:executor|developer|engineer|debugger|architect|tester)/i.test(role);

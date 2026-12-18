@@ -295,6 +295,36 @@ export function createBuiltinTools(sandboxId: string): AutomatonTool[] {
       execute: async (_args, ctx) => JSON.stringify(ctx.economy?.snapshot() ?? {accountingAsset: "NSAT", status: "unconfigured"}, null, 2),
     },
     {
+      name: "read_market_quote",
+      description: "Read a live crypto-to-USDC quote and 24h liquidity observation. Read-only: no order, transfer, fiat conversion, or NSAT pricing.",
+      category: "financial",
+      riskLevel: "safe",
+      parameters: {
+        type: "object",
+        properties: {
+          base: {type: "string", enum: ["BTC", "ETH", "USDC"]},
+          quote: {type: "string", enum: ["USDC"]},
+        },
+        required: ["base", "quote"],
+      },
+      execute: async (args, ctx) => {
+        if (!ctx.marketAdapter) return "Market adapter is not configured; no price was inferred.";
+        const quote = await ctx.marketAdapter.getQuote(
+          args.base as "BTC" | "ETH" | "USDC",
+          args.quote as "USDC",
+        );
+        if (!quote) return "No fresh, verifiable market observation was available; no price was inferred.";
+        if (ctx.economy) {
+          try {
+            ctx.economy.recordVerifiedMarket(quote);
+          } catch {
+            // Keep the read-only observation available even if ledger validation rejects it.
+          }
+        }
+        return JSON.stringify(quote, null, 2);
+      },
+    },
+    {
       name: "request_economy_transaction",
       description: "Create an auditable pending NSAT/BTC/ETH/USDC revenue, expense, exchange, or transfer request. It never signs or submits a real transaction.",
       category: "financial",
@@ -3031,6 +3061,8 @@ Model: ${ctx.inference.getDefaultModel()}
           return `Task "${input}" not found. Use list_goals to see tasks with their IDs.`;
         if (task.status === "completed")
           return `Task "${task.title}" is already completed.`;
+        if (task.assignedTo?.startsWith("local://"))
+          return `Task "${task.title}" is assigned to an active local worker. Wait for the worker result instead of completing it from the parent agent.`;
 
         const result = {
           success: true,
