@@ -52,7 +52,16 @@ interface LocalWorkerConfig {
 export class LocalWorkerPool {
   private activeWorkers = new Map<string, { promise: Promise<void>; abortController: AbortController }>();
 
-  constructor(private readonly config: LocalWorkerConfig) {}
+  constructor(private readonly config: LocalWorkerConfig) {
+    // Local workers live inside the parent process. After a restart, their
+    // registry rows cannot still represent live processes. Mark only local
+    // rows stopped so the orchestrator can safely requeue their tasks.
+    this.config.db
+      .prepare(
+        "UPDATE children SET status = 'stopped', last_checked = datetime('now') WHERE address LIKE 'local://%' AND status IN ('running', 'healthy')",
+      )
+      .run();
+  }
 
   spawn(task: TaskNode): { address: string; name: string; sandboxId: string } {
     const workerId = `local-worker-${ulid()}`;
