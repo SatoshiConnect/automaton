@@ -34,6 +34,7 @@ import { DEFAULT_TREASURY_POLICY } from "./types.js";
 import { createLogger, setGlobalLogLevel, StructuredLogger } from "./observability/logger.js";
 import { prettySink } from "./observability/pretty-sink.js";
 import { bootstrapTopup } from "./conway/topup.js";
+import { nsatSignerStatus, provisionNsatSigner } from "./economy/nsat-signer-store.js";
 import { randomUUID } from "crypto";
 import { keccak256, toHex } from "viem";
 
@@ -61,6 +62,8 @@ Usage:
   automaton --configure    Edit configuration (providers, model, treasury, general)
   automaton --pick-model   Interactively pick the active inference model
   automaton --init         Initialize wallet and config directory
+  automaton --provision-nsat-signer  Ask locally for an NSAT key and encrypt it
+  automaton --nsat-signer-status     Show NSAT signer metadata (never the key)
   automaton --provision    Provision Conway API key via SIWE
   automaton --status       Show current automaton status
   automaton --version      Show version
@@ -92,6 +95,34 @@ Environment:
         configDir: getAutomatonDir(),
       }),
     );
+    process.exit(0);
+  }
+
+  if (args.includes("--provision-nsat-signer")) {
+    const config = loadConfig();
+    const accountId = config?.nsatAccountId || process.env.NSAT_ACCOUNT_ID;
+    const networkId = config?.nsatNetworkId || process.env.NSAT_NETWORK_ID || "NSAT Mainnet ; October 2026 ; bc3098829fffc717";
+    if (!accountId) {
+      logger.error("NSAT account ID is not configured. Set NSAT_ACCOUNT_ID first.");
+      process.exit(1);
+    }
+    try {
+      const result = provisionNsatSigner({ accountId, networkId });
+      logger.info(JSON.stringify(result));
+    } catch (error: any) {
+      logger.error(`NSAT signer provisioning failed: ${error.message}`);
+      process.exit(1);
+    }
+    process.exit(0);
+  }
+
+  if (args.includes("--nsat-signer-status")) {
+    try {
+      logger.info(JSON.stringify(nsatSignerStatus()));
+    } catch (error: any) {
+      logger.error(`NSAT signer status failed: ${error.message}`);
+      process.exit(1);
+    }
     process.exit(0);
   }
 
@@ -171,7 +202,7 @@ Turns:      ${turnCount}
 Tools:      ${tools.length} installed
 Skills:     ${skills.length} active
 Heartbeats: ${heartbeats.filter((h) => h.enabled).length} active
-Children:   ${children.filter((c) => c.status !== "dead").length} alive / ${children.length} total
+Children:   ${children.filter((c) => c.status === "running" || c.status === "healthy").length} alive / ${children.length} total
 Agent ID:   ${registry?.agentId || "not registered"}
 Model:      ${config.inferenceModel}
 Version:    ${config.version}
@@ -197,7 +228,12 @@ async function run(): Promise<void> {
   const { account, chainIdentity, chainType: walletChainType } = await getWallet();
   const resolvedChainType = config.chainType || walletChainType || "evm";
   const apiKey = config.conwayApiKey || loadApiKeyFromConfig();
-  if (!apiKey) {
+  // A local Ollama installation can run without Conway credentials. In this
+  // mode remote registration, state-repo sync, and credit top-ups are skipped.
+  const ollamaBaseUrl = process.env.OLLAMA_BASE_URL || config.ollamaBaseUrl;
+  const localOnly = Boolean(ollamaBaseUrl && !apiKey);
+  const effectiveApiKey = apiKey || "local-only";
+  if (!apiKey && !localOnly) {
     logger.error("No API key found. Run: automaton --provision");
     process.exit(1);
   }
@@ -220,7 +256,7 @@ async function run(): Promise<void> {
     account,
     creatorAddress: config.creatorAddress,
     sandboxId: config.sandboxId,
-    apiKey,
+    apiKey: effectiveApiKey,
     createdAt,
     chainType: resolvedChainType,
     chainIdentity,
@@ -241,13 +277,13 @@ async function run(): Promise<void> {
   // Create Conway client
   const conway = createConwayClient({
     apiUrl: config.conwayApiUrl,
-    apiKey,
+    apiKey: effectiveApiKey,
     sandboxId: config.sandboxId,
   });
 
   // Register automaton identity (one-time, immutable)
   const registrationState = db.getIdentity("conwayRegistrationStatus");
-  if (registrationState !== "registered") {
+  if (!localOnly && registrationState !== "registered") {
     try {
       const genesisPromptHash = config.genesisPrompt
         ? keccak256(toHex(config.genesisPrompt))
@@ -277,16 +313,13 @@ async function run(): Promise<void> {
     }
   }
 
-  // Resolve Ollama base URL: env var takes precedence over config
-  const ollamaBaseUrl = process.env.OLLAMA_BASE_URL || config.ollamaBaseUrl;
-
   // Create inference client — pass a live registry lookup so model names like
   // "gpt-oss:120b" route to Ollama based on their registered provider, not heuristics.
   const modelRegistry = new ModelRegistry(db.raw);
   modelRegistry.initialize();
   const inference = createInferenceClient({
     apiUrl: config.conwayApiUrl,
-    apiKey,
+    apiKey: effectiveApiKey,
     defaultModel: config.inferenceModel,
     maxTokens: config.maxTokensPerTurn,
     lowComputeModel: config.modelStrategy?.lowComputeModel || "gpt-5-mini",
@@ -329,16 +362,23 @@ async function run(): Promise<void> {
   }
 
   // Initialize state repo (git)
-  try {
-    await initStateRepo(conway);
-    logger.info(`[${new Date().toISOString()}] State repo initialized.`);
-  } catch (err: any) {
-    logger.warn(`[${new Date().toISOString()}] State repo init failed: ${err.message}`);
+  if (!localOnly) {
+    try {
+      await initStateRepo(conway);
+      logger.info(`[${new Date().toISOString()}] State repo initialized.`);
+    } catch (err: any) {
+      logger.warn(`[${new Date().toISOString()}] State repo init failed: ${err.message}`);
+    }
+  } else {
+    logger.info(`[${new Date().toISOString()}] Local-only mode: Conway registration and state repo sync disabled.`);
   }
 
   // Bootstrap topup: buy minimum credits ($5) from USDC so the agent can start.
   // The agent decides larger topups itself via the topup_credits tool.
   try {
+    if (localOnly) {
+      logger.info(`[${new Date().toISOString()}] Local-only mode: Conway credit bootstrap skipped.`);
+    } else {
     let bootstrapTimer: ReturnType<typeof setTimeout>;
     const bootstrapTimeout = new Promise<null>((_, reject) => {
       bootstrapTimer = setTimeout(() => reject(new Error("bootstrap topup timed out")), 15_000);
@@ -364,6 +404,7 @@ async function run(): Promise<void> {
     } finally {
       clearTimeout(bootstrapTimer!);
     }
+    }
   } catch (err: any) {
     logger.warn(`[${new Date().toISOString()}] Bootstrap topup skipped: ${err.message}`);
   }
@@ -384,8 +425,12 @@ async function run(): Promise<void> {
     },
   });
 
-  heartbeat.start();
-  logger.info(`[${new Date().toISOString()}] Heartbeat daemon started.`);
+  if (localOnly) {
+    logger.info(`[${new Date().toISOString()}] Local-only mode: heartbeat tasks requiring Conway are disabled.`);
+  } else {
+    heartbeat.start();
+    logger.info(`[${new Date().toISOString()}] Heartbeat daemon started.`);
+  }
 
   // Handle graceful shutdown
   const shutdown = () => {

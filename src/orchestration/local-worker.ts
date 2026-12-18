@@ -74,6 +74,16 @@ export class LocalWorkerPool {
         }
       })
       .finally(() => {
+        // A local worker is an in-process task runner, not a persistent child
+        // automaton. Mark its registry row stopped when its task ends so the
+        // parent does not report a completed worker as still alive forever.
+        try {
+          this.config.db
+            .prepare("UPDATE children SET status = 'stopped', last_checked = datetime('now') WHERE address = ? AND status IN ('running', 'healthy')")
+            .run(addressForWorker(workerId));
+        } catch {
+          // Registry cleanup must not mask the worker result.
+        }
         this.activeWorkers.delete(workerId);
       });
 
@@ -170,6 +180,10 @@ export class LocalWorkerPool {
       failTask(this.config.db, task.id, message, true);
     }
   }
+}
+
+function addressForWorker(workerId: string): string {
+  return `local://${workerId}`;
 }
 
 function createWorkerIdentity(

@@ -72,6 +72,54 @@ const MAX_TOOL_CALLS_PER_TURN = 10;
 const MAX_CONSECUTIVE_ERRORS = 5;
 const MAX_REPETITIVE_TURNS = 3;
 
+// Small local models are much more reliable when they receive a focused tool
+// catalog. Keep high-impact financial, network, and process-control tools out
+// of the local-only model context; the host still retains the full registry for
+// explicit owner-approved operations.
+const LOCAL_ONLY_MODEL_TOOLS = new Set([
+  "nsat_economy_status",
+  "check_nsat_balance",
+  "list_goals",
+  "get_plan",
+  "complete_task",
+  "orchestrator_status",
+  "system_synopsis",
+  "list_models",
+  "check_inference_spending",
+  "list_skills",
+  "view_soul",
+  "recall_facts",
+  "review_memory",
+  "git_status",
+  "git_diff",
+  "git_log",
+  "sleep",
+]);
+
+const LOCAL_ONLY_SINGLE_USE_TOOLS = new Set([
+  "nsat_economy_status",
+  "check_nsat_balance",
+  "list_goals",
+  "get_plan",
+  "orchestrator_status",
+  "system_synopsis",
+  "list_models",
+  "check_inference_spending",
+  "list_skills",
+  "view_soul",
+  "recall_facts",
+  "review_memory",
+  "git_status",
+  "git_diff",
+  "git_log",
+]);
+
+function getModelTools(tools: AutomatonTool[], localOnly: boolean): AutomatonTool[] {
+  return localOnly
+    ? tools.filter((tool) => LOCAL_ONLY_MODEL_TOOLS.has(tool.name))
+    : tools;
+}
+
 export interface AgentLoopOptions {
   identity: AutomatonIdentity;
   config: AutomatonConfig;
@@ -96,10 +144,12 @@ export async function runAgentLoop(
 ): Promise<void> {
   const { identity, config, db, conway, inference, social, skills, policyEngine, spendTracker, onStateChange, onTurnComplete, ollamaBaseUrl } =
     options;
+  const localOnly = Boolean(ollamaBaseUrl && !config.conwayApiKey);
 
   const builtinTools = createBuiltinTools(identity.sandboxId);
   const installedTools = loadInstalledTools(db);
   const tools = [...builtinTools, ...installedTools];
+  const modelTools = getModelTools(tools, localOnly);
   const economy = new NsatEconomy(db, {
     mode: config.economyMode,
     ownerIds: config.economyOwnerIds,
@@ -367,7 +417,14 @@ export async function runAgentLoop(
   onStateChange?.("waking");
 
   // Get financial state
-  let financial = await getFinancialState(conway, identity.address, db, config.chainType || identity.chainType || "evm", economy);
+  let financial = await getFinancialState(
+    conway,
+    identity.address,
+    db,
+    config.chainType || identity.chainType || "evm",
+    economy,
+    localOnly,
+  );
 
   // Check if this is the first run
   const isFirstRun = db.getTurnCount() === 0;
@@ -378,6 +435,7 @@ export async function runAgentLoop(
     config,
     financial,
     db,
+    localOnly,
   });
 
   // Transition to running
@@ -393,9 +451,13 @@ export async function runAgentLoop(
 
   const maxCycleTurns = config.maxTurnsPerCycle ?? 25;
   let cycleTurnCount = 0;
+  let localMaintenanceIssued = false;
+  const localCycleUsedTools = new Set<string>();
 
   let pendingInput: { content: string; source: string } | undefined = {
-    content: wakeupInput,
+    content: localOnly
+      ? `${wakeupInput}\n\nMANDATORY LOCAL MAINTENANCE: Use one safe built-in tool now. Call nsat_economy_status first, then record or explain one concrete market/marketing research next step. Do not answer with an example or ask for a function name.`
+      : wakeupInput,
     source: "wakeup",
   };
 
@@ -434,13 +496,39 @@ export async function runAgentLoop(
         }
       }
 
-      // Refresh financial state periodically
-      financial = await getFinancialState(conway, identity.address, db, config.chainType || identity.chainType || "evm", economy);
+      // Keep a local-only agent productive without depending on Conway
+      // heartbeat credits. This creates one safe maintenance task per wake
+      // cycle; it never authorizes financial or external side effects.
+      if (localOnly && !pendingInput && !localMaintenanceIssued) {
+        pendingInput = {
+          content:
+            "MANDATORY LOCAL MAINTENANCE: Call nsat_economy_status now. Then review the active NSAT market/marketing goal and produce one auditable next step. Read-only only; never trade, spend, publish, or transfer assets.",
+          source: "system",
+        };
+        localMaintenanceIssued = true;
+      }
 
-      // Check survival tier
+      // Refresh financial state periodically
+      financial = await getFinancialState(
+        conway,
+        identity.address,
+        db,
+        config.chainType || identity.chainType || "evm",
+        economy,
+        Boolean(ollamaBaseUrl && !config.conwayApiKey),
+      );
+
+      // Check survival tier. Local Ollama has zero marginal inference cost;
+      // Conway credits must not put a local-only agent into critical mode.
       // api_unreachable: creditsCents === -1 means API failed with no cache.
       // Do NOT kill the agent; continue in low-compute mode and retry next tick.
-      if (financial.creditsCents === -1) {
+      if (localOnly) {
+        if (db.getAgentState() !== "running") {
+          db.setAgentState("running");
+          onStateChange?.("running");
+        }
+        inference.setLowComputeMode(false);
+      } else if (financial.creditsCents === -1) {
         log(config, "[API_UNREACHABLE] Balance API unreachable, continuing in low-compute mode.");
         inference.setLowComputeMode(true);
       } else {
@@ -470,7 +558,14 @@ export async function runAgentLoop(
                 log(config, `[AUTO-TOPUP] Bought $${topupResult.amountUsd} credits from USDC mid-loop`);
                 // Re-fetch financial state after topup so the rest of
                 // the turn sees the updated balance.
-                financial = await getFinancialState(conway, identity.address, db, config.chainType || identity.chainType || "evm", economy);
+                financial = await getFinancialState(
+                  conway,
+                  identity.address,
+                  db,
+                  config.chainType || identity.chainType || "evm",
+                  economy,
+                  localOnly,
+                );
               }
             } catch (err: any) {
               logger.warn(`Inline auto-topup failed: ${err.message}`);
@@ -510,13 +605,17 @@ export async function runAgentLoop(
       const recentTurns = trimContext(
         meaningfulTurns.length > 0 ? meaningfulTurns : allTurns.slice(-2),
       );
+      const turnModelTools = localOnly
+        ? modelTools.filter((tool) => !localCycleUsedTools.has(tool.name))
+        : modelTools;
       const systemPrompt = buildSystemPrompt({
         identity,
         config,
         financial,
+        localOnly,
         state: db.getAgentState(),
         db,
-        tools,
+        tools: turnModelTools,
         skills,
         isFirstRun,
       });
@@ -605,10 +704,10 @@ export async function runAgentLoop(
       pendingInput = undefined;
 
       // ── Inference Call (via router when available) ──
-      const survivalTier = getSurvivalTier(financial.creditsCents);
+      const survivalTier = localOnly ? "normal" : getSurvivalTier(financial.creditsCents);
       log(config, `[THINK] Routing inference (tier: ${survivalTier}, model: ${inference.getDefaultModel()})...`);
 
-      const inferenceTools = toolsToInferenceFormat(tools);
+      const inferenceTools = toolsToInferenceFormat(turnModelTools);
       const routerResult = await inferenceRouter.route(
         {
           messages: messages,
@@ -683,6 +782,9 @@ export async function runAgentLoop(
           // Override the ID to match the inference call's ID
           result.id = tc.id;
           turn.toolCalls.push(result);
+          if (localOnly && LOCAL_ONLY_SINGLE_USE_TOOLS.has(tc.function.name)) {
+            localCycleUsedTools.add(tc.function.name);
+          }
 
           log(
             config,
@@ -958,6 +1060,7 @@ async function getFinancialState(
   db?: AutomatonDatabase,
   chainType?: string,
   economy?: NsatEconomy,
+  localOnly = false,
 ): Promise<FinancialState> {
   let creditsCents = _lastKnownCredits;
   let usdcBalance = _lastKnownUsdc;
@@ -972,6 +1075,16 @@ async function getFinancialState(
     } catch (error) {
       logger.warn("NSAT balance read failed", error instanceof Error ? {error: error.message} : undefined);
     }
+  }
+
+  if (localOnly) {
+    return {
+      creditsCents: 0,
+      usdcBalance: 0,
+      nsatBalance128,
+      nsatBalanceStatus,
+      lastChecked: new Date().toISOString(),
+    };
   }
 
   try {
