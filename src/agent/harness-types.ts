@@ -37,6 +37,8 @@ export interface HarnessTool {
 export interface HarnessContext {
   workspaceRoot: string;
   allowedEditRoot: string;
+  /** Additional exact roots for explicitly allowlisted repositories. */
+  allowedEditRoots?: string[];
   workspace: AgentWorkspace;
   identity: AutomatonIdentity;
   config: AutomatonConfig;

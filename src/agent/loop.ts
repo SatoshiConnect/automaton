@@ -66,6 +66,7 @@ import { ProviderRegistry } from "../inference/provider-registry.js";
 import { UnifiedInferenceClient } from "../inference/inference-client.js";
 import { isIdleOnlyTool } from "./idle-only-tools.js";
 import { NsatEconomy } from "../economy/ledger.js";
+import { getConfiguredWorkspaceRoots } from "./workspace-roots.js";
 
 const logger = createLogger("loop");
 const MAX_TOOL_CALLS_PER_TURN = 10;
@@ -253,6 +254,7 @@ export async function runAgentLoop(
         identity,
         config,
         allowedEditRoot: process.cwd(),
+        allowedEditRoots: getConfiguredWorkspaceRoots(process.cwd()),
         tools,
         toolContext,
         policyEngine,

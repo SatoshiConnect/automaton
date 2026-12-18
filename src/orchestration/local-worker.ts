@@ -25,6 +25,7 @@ import type {
 } from "../types.js";
 import type { Database } from "better-sqlite3";
 import type { PolicyEngine } from "../agent/policy-engine.js";
+import { getConfiguredWorkspaceRoots, normalizeWorkspaceRoots } from "../agent/workspace-roots.js";
 
 const logger = createLogger("orchestration.local-worker");
 const DEFAULT_ALLOWED_EDIT_ROOT = process.cwd();
@@ -38,6 +39,7 @@ interface LocalWorkerConfig {
   identity: AutomatonIdentity;
   config: AutomatonConfig;
   allowedEditRoot?: string;
+  allowedEditRoots?: string[];
   tools?: AutomatonTool[];
   toolContext?: ToolContext;
   policyEngine?: PolicyEngine;
@@ -111,11 +113,16 @@ export class LocalWorkerPool {
   private async runWorker(workerId: string, task: TaskNode, signal: AbortSignal): Promise<void> {
     const harness = this.config.harnessRegistry.createForRole(task.agentRole);
     const workspace = new AgentWorkspace(task.goalId);
-    const allowedEditRoot = path.resolve(this.config.allowedEditRoot ?? DEFAULT_ALLOWED_EDIT_ROOT);
+    const allowedEditRoots = normalizeWorkspaceRoots(
+      this.config.allowedEditRoots
+        ?? (this.config.allowedEditRoot ? [this.config.allowedEditRoot] : getConfiguredWorkspaceRoots(DEFAULT_ALLOWED_EDIT_ROOT)),
+    );
+    const allowedEditRoot = allowedEditRoots[0];
     const workerIdentity = createWorkerIdentity(this.config.identity, workerId, task.agentRole);
     const context: HarnessContext = {
       workspaceRoot: workspace.basePath,
       allowedEditRoot,
+      allowedEditRoots,
       workspace,
       identity: workerIdentity,
       config: this.config.config,
