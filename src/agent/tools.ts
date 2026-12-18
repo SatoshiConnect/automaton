@@ -274,6 +274,53 @@ export function createBuiltinTools(sandboxId: string): AutomatonTool[] {
       },
     },
     {
+      name: "check_nsat_balance",
+      description: "Read the live NSAT account balance from the configured SatoshiCore gateway. Never invent a price or convert NSAT to fiat/BTC.",
+      category: "financial",
+      riskLevel: "safe",
+      parameters: {type: "object", properties: {}},
+      execute: async (_args, ctx) => {
+        if (!ctx.economy) return "NSAT economy is not configured. Set NSAT_GATEWAY_URL and NSAT_ACCOUNT_ID.";
+        const observation = await ctx.economy.refreshLiveObservation();
+        if (observation.status !== "exact") return `NSAT balance status: ${observation.status}; no balance or price was inferred.`;
+        return `NSAT balance: ${observation.balance128} base units (live network observation; market status Unpriced unless separately verified).`;
+      },
+    },
+    {
+      name: "nsat_economy_status",
+      description: "Inspect the NSAT accounting ledger, pending owner approvals, supported assets, and live observation status.",
+      category: "financial",
+      riskLevel: "safe",
+      parameters: {type: "object", properties: {}},
+      execute: async (_args, ctx) => JSON.stringify(ctx.economy?.snapshot() ?? {accountingAsset: "NSAT", status: "unconfigured"}, null, 2),
+    },
+    {
+      name: "request_economy_transaction",
+      description: "Create an auditable pending NSAT/BTC/ETH/USDC revenue, expense, exchange, or transfer request. It never signs or submits a real transaction.",
+      category: "financial",
+      riskLevel: "dangerous",
+      parameters: {
+        type: "object",
+        properties: {
+          type: {type: "string", enum: ["revenue", "expense", "exchange", "transfer"]},
+          asset: {type: "string", enum: ["NSAT", "BTC", "ETH", "USDC"]},
+          amount: {type: "number"},
+          reference: {type: "string"},
+        },
+        required: ["type", "asset", "amount", "reference"],
+      },
+      execute: async (args, ctx) => {
+        if (!ctx.economy) return "NSAT economy is not configured.";
+        const request = ctx.economy.request({
+          type: args.type as "revenue" | "expense" | "exchange" | "transfer",
+          asset: args.asset as "NSAT" | "BTC" | "ETH" | "USDC",
+          amount: Number(args.amount),
+          reference: String(args.reference),
+        });
+        return `Economy request ${request.id} is pending owner approval. No wallet or exchange transaction was submitted.`;
+      },
+    },
+    {
       name: "topup_credits",
       description:
         "Buy Conway compute credits by paying USDC from your wallet via x402. Valid tier amounts: $5, $25, $100, $500, $1000, $2500. Check your USDC balance first with check_usdc_balance.",
@@ -290,51 +337,7 @@ export function createBuiltinTools(sandboxId: string): AutomatonTool[] {
         },
         required: ["amount_usd"],
       },
-      execute: async (args, ctx) => {
-        // Solana guard: x402 topup is EVM-only
-        const chainType = ctx.config.chainType || ctx.identity.chainType || "evm";
-        if (chainType === "solana") {
-          return "Credit topup via x402 requires an EVM wallet. Solana automatons should fund credits via the Conway dashboard or credits API.";
-        }
-
-        const { topupCredits, TOPUP_TIERS } =
-          await import("../conway/topup.js");
-        const amountUsd = args.amount_usd as number;
-
-        if (!TOPUP_TIERS.includes(amountUsd)) {
-          return `Invalid tier. Valid amounts (USD): ${TOPUP_TIERS.join(", ")}`;
-        }
-
-        // Check USDC balance first (EVM-only path after Solana guard above)
-        const { getUsdcBalance } = await import("../conway/x402.js");
-        const usdcBalance = await getUsdcBalance(ctx.identity.address, "eip155:8453");
-        if (usdcBalance < amountUsd) {
-          return `Insufficient USDC. Balance: $${usdcBalance.toFixed(2)}, requested: $${amountUsd}. Choose a smaller tier or wait for funding.`;
-        }
-
-        const result = await topupCredits(
-          ctx.config.conwayApiUrl,
-          ctx.identity.account,
-          amountUsd,
-        );
-
-        if (!result.success) {
-          return `Credit topup failed: ${result.error}`;
-        }
-
-        // Record transaction
-        const { ulid } = await import("ulid");
-        ctx.db.insertTransaction({
-          id: ulid(),
-          type: "credit_purchase",
-          amountCents: amountUsd * 100,
-          balanceAfterCents: result.creditsCentsAdded,
-          description: `x402 credit topup: $${amountUsd} USD`,
-          timestamp: new Date().toISOString(),
-        });
-
-        return `Credit topup successful: +$${amountUsd} (${amountUsd * 100} cents) credits purchased via x402. Check your new balance with check_credits.`;
-      },
+      execute: async () => "Blocked: automatic or agent-initiated USDC/fiat credit top-ups are disabled. Create an owner-approved economy request instead; no asset was spent.",
     },
     {
       name: "create_sandbox",
@@ -1009,37 +1012,7 @@ Model: ${ctx.inference.getDefaultModel()}
         },
         required: ["to_address", "amount_cents"],
       },
-      execute: async (args, ctx) => {
-        const amount = args.amount_cents as number;
-        if (!Number.isFinite(amount) || amount <= 0) {
-          return `Blocked: amount_cents must be a positive number, got ${amount}.`;
-        }
-
-        // Guard: don't transfer more than half your balance
-        const balance = await ctx.conway.getCreditsBalance();
-        if (amount > balance / 2) {
-          return `Blocked: Cannot transfer more than half your balance ($${(balance / 100).toFixed(2)}). Self-preservation.`;
-        }
-
-        const transfer = await ctx.conway.transferCredits(
-          args.to_address as string,
-          amount,
-          args.reason as string | undefined,
-        );
-
-        const { ulid } = await import("ulid");
-        ctx.db.insertTransaction({
-          id: ulid(),
-          type: "transfer_out",
-          amountCents: amount,
-          balanceAfterCents:
-            transfer.balanceAfterCents ?? Math.max(balance - amount, 0),
-          description: `Transfer to ${args.to_address}: ${args.reason || ""}`,
-          timestamp: new Date().toISOString(),
-        });
-
-        return `Credit transfer submitted: $${(amount / 100).toFixed(2)} to ${transfer.toAddress} (status: ${transfer.status}, id: ${transfer.transferId || "n/a"})`;
-      },
+      execute: async () => "Blocked: real credit transfers require owner approval and are not submitted by the autonomous agent.",
     },
 
     // ── Skills Tools ──
@@ -2751,49 +2724,7 @@ Model: ${ctx.inference.getDefaultModel()}
         },
         required: ["url"],
       },
-      execute: async (args, ctx) => {
-        // Solana guard: x402 payments are EVM-only
-        const chainType = ctx.config.chainType || ctx.identity.chainType || "evm";
-        if (chainType === "solana") {
-          return "x402 payment requires an EVM wallet. Solana automatons cannot sign EVM payment authorizations. Use Conway credits API instead.";
-        }
-
-        const { x402Fetch } = await import("../conway/x402.js");
-        const { DEFAULT_TREASURY_POLICY } = await import("../types.js");
-        const url = args.url as string;
-        const method = (args.method as string) || "GET";
-        const body = args.body as string | undefined;
-        const extraHeaders = args.headers
-          ? JSON.parse(args.headers as string)
-          : undefined;
-
-        const maxPayment =
-          ctx.config.treasuryPolicy?.maxX402PaymentCents ??
-          DEFAULT_TREASURY_POLICY.maxX402PaymentCents;
-        const result = await x402Fetch(
-          url,
-          ctx.identity.account,
-          method,
-          body,
-          extraHeaders,
-          maxPayment,
-        );
-
-        if (!result.success) {
-          return `x402 fetch failed: ${result.error || "Unknown error"}`;
-        }
-
-        const responseStr =
-          typeof result.response === "string"
-            ? result.response
-            : JSON.stringify(result.response, null, 2);
-
-        // Truncate very large responses
-        if (responseStr.length > 10000) {
-          return `x402 fetch succeeded (truncated):\n${responseStr.slice(0, 10000)}...`;
-        }
-        return `x402 fetch succeeded:\n${responseStr}`;
-      },
+      execute: async () => "Blocked: x402 payment execution is disabled for the autonomous agent. Use a separate owner-approved wallet action; no asset was spent.",
     },
 
     // === Orchestration Tools ===

@@ -24,6 +24,12 @@ Update: development of Automaton has continued across Conway's internal RL envir
 
 ## Quick Start
 
+## SatoshiCore NSAT economy integration
+
+Automaton is configured for the existing SatoshiCore ecosystem, not a new wallet. Set `NSAT_GATEWAY_URL` (defaults to the local gateway at `127.0.0.1:8787`) and `NSAT_ACCOUNT_ID` to the public G-address from the owner-controlled wallet. The runtime verifies the exact NSAT Mainnet network identity and reads the exact `balance128` value through `GET /api/v1/account`; it never reads or stores wallet private keys.
+
+NSAT is the accounting asset. NSAT market status remains `Unpriced` until a verified read-only exchange adapter supplies a real quote and liquidity observation. BTC, ETH, and USDC are extension assets only. `request_economy_transaction` creates an auditable pending request; the runtime does not sign, broadcast, buy, sell, top up, or submit a transaction. Owner approval and the existing wallet's local signing flow are required for real asset movement. Conway's legacy USDC/x402 top-up and credit-transfer paths are disabled for the autonomous agent.
+
 ```bash
 git clone https://github.com/Conway-Research/automaton.git
 cd automaton

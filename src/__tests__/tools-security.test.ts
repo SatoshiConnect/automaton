@@ -504,7 +504,7 @@ describe("delete_sandbox self-preservation", () => {
 
 // ─── transfer_credits Self-Preservation ─────────────────────────
 
-describe("transfer_credits self-preservation", () => {
+describe("transfer_credits owner-approval guard", () => {
   let tools: AutomatonTool[];
   let ctx: ToolContext;
   let db: AutomatonDatabase;
@@ -528,43 +528,43 @@ describe("transfer_credits self-preservation", () => {
     db.close();
   });
 
-  it("blocks transfer of more than half balance", async () => {
+  it("blocks transfer without owner approval", async () => {
     const transferTool = tools.find((t) => t.name === "transfer_credits")!;
     const result = await transferTool.execute(
       { to_address: "0xrecipient", amount_cents: 6000 },
       ctx,
     );
     expect(result).toContain("Blocked");
-    expect(result).toContain("Self-preservation");
+    expect(result).toContain("owner approval");
   });
 
-  it("allows transfer of less than half balance", async () => {
+  it("blocks even a small transfer without submitting it", async () => {
     const transferTool = tools.find((t) => t.name === "transfer_credits")!;
     const result = await transferTool.execute(
       { to_address: "0xrecipient", amount_cents: 4000 },
       ctx,
     );
-    expect(result).toContain("transfer submitted");
+    expect(result).toContain("not submitted");
   });
 
-  it("blocks negative amount", async () => {
+  it("blocks negative amount without touching the wallet", async () => {
     const transferTool = tools.find((t) => t.name === "transfer_credits")!;
     const result = await transferTool.execute(
       { to_address: "0xrecipient", amount_cents: -500 },
       ctx,
     );
     expect(result).toContain("Blocked");
-    expect(result).toContain("positive number");
+    expect(result).toContain("owner approval");
   });
 
-  it("blocks zero amount", async () => {
+  it("blocks zero amount without touching the wallet", async () => {
     const transferTool = tools.find((t) => t.name === "transfer_credits")!;
     const result = await transferTool.execute(
       { to_address: "0xrecipient", amount_cents: 0 },
       ctx,
     );
     expect(result).toContain("Blocked");
-    expect(result).toContain("positive number");
+    expect(result).toContain("owner approval");
   });
 });
 
