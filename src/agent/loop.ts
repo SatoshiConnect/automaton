@@ -85,6 +85,7 @@ const waitMs = (milliseconds: number): Promise<void> =>
 const LOCAL_ONLY_MODEL_TOOLS = new Set([
   "nsat_economy_status",
   "read_market_quote",
+  "self_upgrade",
   "check_nsat_balance",
   "list_goals",
   "get_plan",
@@ -105,6 +106,7 @@ const LOCAL_ONLY_MODEL_TOOLS = new Set([
 const LOCAL_ONLY_SINGLE_USE_TOOLS = new Set([
   "nsat_economy_status",
   "read_market_quote",
+  "self_upgrade",
   "check_nsat_balance",
   "list_goals",
   "get_plan",
@@ -1037,6 +1039,7 @@ export async function runAgentLoop(
       // Use a blocklist of mutating tools rather than an allowlist of safe ones.
       const MUTATING_TOOLS = new Set([
         "exec", "write_file", "edit_own_file", "transfer_credits", "topup_credits", "fund_child",
+        "self_upgrade",
         "spawn_child", "start_child", "delete_sandbox", "create_sandbox",
         "install_npm_package", "install_mcp_server", "install_skill",
         "create_skill", "remove_skill", "install_skill_from_git",

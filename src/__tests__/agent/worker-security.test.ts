@@ -52,7 +52,7 @@ const success = (output: string): TaskResult => ({
 describe("local worker security", () => {
   it("filters high-impact tools in local-only mode", () => {
     const filtered = filterWorkerToolCatalog(
-      [tool("git_status"), tool("git_push"), tool("switch_model"), tool("x402_fetch"), tool("read_file")],
+      [tool("git_status"), tool("git_push"), tool("switch_model"), tool("self_upgrade"), tool("x402_fetch"), tool("read_file")],
       true,
     );
     expect(filtered.map((item) => item.name)).toEqual(["git_status", "read_file"]);

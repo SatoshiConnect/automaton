@@ -20,6 +20,7 @@ export const LOCAL_ONLY_BLOCKED_TOOLS = new Set([
   "remove_port",
   "git_push",
   "switch_model",
+  "self_upgrade",
   "install_mcp_server",
   "install_skill",
   "install_skill_from_url",

@@ -1,5 +1,6 @@
 import http from "node:http";
 import type { AutomatonDatabase } from "../types.js";
+import { syncSelfUpgradeState } from "../self-mod/self-upgrade.js";
 
 export interface DashboardHandle {
   port: number;
@@ -121,6 +122,7 @@ function snapshot(options: DashboardOptions): Record<string, unknown> {
   }
 
   const economy = safeJson(db.getKV("nsat_economy_state"));
+  const selfUpgrade = syncSelfUpgradeState(db.raw);
   const activeChildren = children.filter((child) => {
     const status = (child as { status?: string }).status;
     return status === "running" || status === "healthy";
@@ -143,6 +145,16 @@ function snapshot(options: DashboardOptions): Record<string, unknown> {
         ? (economy.requests as Array<{ status?: string }>).filter((request) => request.status === "pending").length
         : 0,
     },
+    selfUpgrade: selfUpgrade
+      ? {
+          id: selfUpgrade.id,
+          goalId: selfUpgrade.goalId,
+          objective: selfUpgrade.objective,
+          lane: selfUpgrade.lane,
+          status: selfUpgrade.status,
+          createdAt: selfUpgrade.createdAt,
+        }
+      : null,
     work: {
       activeTasks,
       recentFailures,
@@ -190,6 +202,7 @@ const DASHBOARD_HTML = `<!doctype html>
     <div class="panel"><h2>Goals</h2><div id="goals" class="empty">Loading…</div></div>
     <div class="panel"><h2>Children</h2><div id="children" class="empty">Loading…</div></div>
   </section>
+  <section class="panel"><h2>Self-upgrade</h2><div id="self-upgrade" class="empty">Loading…</div></section>
   <section class="grid">
     <div class="panel"><h2>Work queue</h2><div id="tasks" class="empty">Loading…</div></div>
     <div class="panel"><h2>Failures / backlog</h2><div id="failures" class="empty">Loading…</div></div>
@@ -209,6 +222,10 @@ const DASHBOARD_HTML = `<!doctype html>
         document.getElementById('market').textContent = esc(data.economy?.market?.NSAT?.status || 'Unpriced');
         document.getElementById('goals').innerHTML = (data.goals || []).length ? '<table><tr><th>Title</th><th>Status</th></tr>' + data.goals.map((g) => '<tr><td>' + esc(g.title) + '</td><td>' + esc(g.status) + '</td></tr>').join('') + '</table>' : '<span class="empty">No goals</span>';
         document.getElementById('children').innerHTML = '<div class="metric">' + esc(data.activeChildren) + ' / ' + esc(data.totalChildren) + '</div><div class="label">active children</div>';
+        const selfUpgrade = data.selfUpgrade;
+        document.getElementById('self-upgrade').innerHTML = selfUpgrade
+          ? '<div class="metric ' + (selfUpgrade.status === 'completed' ? 'ok' : 'warn') + '">' + esc(selfUpgrade.status) + '</div><p>' + esc(selfUpgrade.objective) + '</p><div class="label">lane: ' + esc(selfUpgrade.lane) + '</div>'
+          : '<span class="empty">No self-upgrade cycle queued</span>';
         const tasks = data.work?.activeTasks || [];
         document.getElementById('tasks').innerHTML = tasks.length ? '<table><tr><th>Task</th><th>Status</th><th>Role</th></tr>' + tasks.map((t) => '<tr><td>' + esc(t.title) + '</td><td>' + esc(t.status) + '</td><td>' + esc(t.role) + '</td></tr>').join('') + '</table>' : '<span class="empty">No queued tasks</span>';
         const failures = data.work?.recentFailures || [];

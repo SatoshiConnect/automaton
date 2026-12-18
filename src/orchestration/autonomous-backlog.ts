@@ -47,6 +47,12 @@ export const AUTONOMOUS_BACKLOG: readonly AutonomousBacklogItem[] = [
       "Review the clean NSATChat autonomous development branch and implement one small, useful quality or reliability improvement with tests. Do not modify the dirty nsat-messenger folder, production services, domains, or deployment targets. Use only the authorized worktrees and create an auditable summary.",
     strategy: "small change, tests required, development branch only",
   },
+  {
+    title: "Run a bounded self-upgrade cycle",
+    description:
+      "Use the self-upgrade protocol to inspect the authorized development worktrees and select one measurable reliability or intelligence improvement. Keep the change small, preserve protected policy/identity/security paths, run typecheck/tests/build, record exact evidence, and stop at the development/PR boundary. Never deploy, publish, modify production, or perform any digital-asset transaction.",
+    strategy: "self-upgrade, bounded scope, tests and rollback evidence, human-controlled promotion",
+  },
 ];
 
 export type AutonomousBacklogResult =

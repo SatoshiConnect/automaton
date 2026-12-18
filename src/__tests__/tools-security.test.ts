@@ -93,6 +93,7 @@ describe("Tool Risk Level Classification", () => {
     spawn_child: "dangerous",
     fund_child: "dangerous",
     distress_signal: "dangerous",
+    self_upgrade: "dangerous",
   };
 
   it("classifies all expected safe tools correctly", () => {

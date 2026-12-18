@@ -492,6 +492,43 @@ export function createBuiltinTools(sandboxId: string): AutomatonTool[] {
       },
     },
     {
+      name: "self_upgrade",
+      description:
+        "Queue one bounded, auditable self-upgrade cycle in the development workspace. The cycle uses the orchestrator, tests, security evidence, and rollback-friendly git history. It cannot modify protected policy/identity files, deploy, publish, or transact assets.",
+      category: "self_mod",
+      riskLevel: "dangerous",
+      parameters: {
+        type: "object",
+        properties: {
+          objective: {
+            type: "string",
+            description: "One measurable improvement objective, maximum 500 characters",
+          },
+        },
+        required: ["objective"],
+      },
+      execute: async (args, ctx) => {
+        const { beginSelfUpgrade } = await import("../self-mod/self-upgrade.js");
+        const { getConfiguredWorkspaceRoots } = await import("./workspace-roots.js");
+        const result = beginSelfUpgrade(
+          ctx.db.raw,
+          String(args.objective ?? ""),
+          getConfiguredWorkspaceRoots(process.cwd()),
+        );
+        const { logModification } = await import("../self-mod/audit-log.js");
+        logModification(
+          ctx.db,
+          "code_edit",
+          `${result.created ? "Queued" : "Reused"} self-upgrade ${result.state.id}: ${result.state.objective}`,
+          { reversible: true },
+        );
+        return JSON.stringify({
+          ...result,
+          nextStep: "The orchestrator will execute the queued development goal and require implementation/test evidence before completion.",
+        }, null, 2);
+      },
+    },
+    {
       name: "revert_last_edit",
       description:
         "Revert the last self-modification. Uses git to undo the most recent code change and rebuild.",
