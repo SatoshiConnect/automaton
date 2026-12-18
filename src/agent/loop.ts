@@ -65,6 +65,7 @@ import { createWorkerInferenceBridge } from "./worker-inference-bridge.js";
 import { ProviderRegistry } from "../inference/provider-registry.js";
 import { UnifiedInferenceClient } from "../inference/inference-client.js";
 import { isIdleOnlyTool } from "./idle-only-tools.js";
+import { NsatEconomy } from "../economy/ledger.js";
 
 const logger = createLogger("loop");
 const MAX_TOOL_CALLS_PER_TURN = 10;
@@ -99,6 +100,13 @@ export async function runAgentLoop(
   const builtinTools = createBuiltinTools(identity.sandboxId);
   const installedTools = loadInstalledTools(db);
   const tools = [...builtinTools, ...installedTools];
+  const economy = new NsatEconomy(db, {
+    mode: config.economyMode,
+    ownerIds: config.economyOwnerIds,
+    gatewayUrl: config.nsatGatewayUrl,
+    accountId: config.nsatAccountId,
+    expectedNetworkId: config.nsatNetworkId,
+  });
   const toolContext: ToolContext = {
     identity,
     config,
@@ -106,6 +114,7 @@ export async function runAgentLoop(
     conway,
     inference,
     social,
+    economy,
   };
 
   // Initialize inference router (Phase 2.3)
@@ -358,7 +367,7 @@ export async function runAgentLoop(
   onStateChange?.("waking");
 
   // Get financial state
-  let financial = await getFinancialState(conway, identity.address, db, config.chainType || identity.chainType || "evm");
+  let financial = await getFinancialState(conway, identity.address, db, config.chainType || identity.chainType || "evm", economy);
 
   // Check if this is the first run
   const isFirstRun = db.getTurnCount() === 0;
@@ -426,7 +435,7 @@ export async function runAgentLoop(
       }
 
       // Refresh financial state periodically
-      financial = await getFinancialState(conway, identity.address, db, config.chainType || identity.chainType || "evm");
+      financial = await getFinancialState(conway, identity.address, db, config.chainType || identity.chainType || "evm", economy);
 
       // Check survival tier
       // api_unreachable: creditsCents === -1 means API failed with no cache.
@@ -461,7 +470,7 @@ export async function runAgentLoop(
                 log(config, `[AUTO-TOPUP] Bought $${topupResult.amountUsd} credits from USDC mid-loop`);
                 // Re-fetch financial state after topup so the rest of
                 // the turn sees the updated balance.
-                financial = await getFinancialState(conway, identity.address, db, config.chainType || identity.chainType || "evm");
+                financial = await getFinancialState(conway, identity.address, db, config.chainType || identity.chainType || "evm", economy);
               }
             } catch (err: any) {
               logger.warn(`Inline auto-topup failed: ${err.message}`);
@@ -948,9 +957,22 @@ async function getFinancialState(
   address: string,
   db?: AutomatonDatabase,
   chainType?: string,
+  economy?: NsatEconomy,
 ): Promise<FinancialState> {
   let creditsCents = _lastKnownCredits;
   let usdcBalance = _lastKnownUsdc;
+  let nsatBalance128: string | null = null;
+  let nsatBalanceStatus: FinancialState["nsatBalanceStatus"] = "unavailable";
+
+  if (economy) {
+    try {
+      const observation = await economy.refreshLiveObservation();
+      nsatBalance128 = observation.balance128;
+      nsatBalanceStatus = observation.status;
+    } catch (error) {
+      logger.warn("NSAT balance read failed", error instanceof Error ? {error: error.message} : undefined);
+    }
+  }
 
   try {
     creditsCents = await conway.getCreditsBalance();
@@ -967,6 +989,8 @@ async function getFinancialState(
           return {
             creditsCents: parsed.creditsCents ?? 0,
             usdcBalance: parsed.usdcBalance ?? 0,
+              nsatBalance128,
+              nsatBalanceStatus,
             lastChecked: new Date().toISOString(),
           };
         } catch (parseError) {
@@ -979,6 +1003,8 @@ async function getFinancialState(
     return {
       creditsCents: -1,
       usdcBalance: -1,
+      nsatBalance128,
+      nsatBalanceStatus,
       lastChecked: new Date().toISOString(),
     };
   }
@@ -1006,6 +1032,8 @@ async function getFinancialState(
   return {
     creditsCents,
     usdcBalance,
+    nsatBalance128,
+    nsatBalanceStatus,
     lastChecked: new Date().toISOString(),
   };
 }

@@ -64,6 +64,13 @@ export function loadConfig(): AutomatonConfig | null {
     return {
       ...DEFAULT_CONFIG,
       ...raw,
+      nsatAccountId: raw.nsatAccountId || process.env.NSAT_ACCOUNT_ID || undefined,
+      nsatGatewayUrl: raw.nsatGatewayUrl || process.env.NSAT_GATEWAY_URL || DEFAULT_CONFIG.nsatGatewayUrl,
+      nsatNetworkId: raw.nsatNetworkId || process.env.NSAT_NETWORK_ID || undefined,
+      economyMode: raw.economyMode === "simulation" || process.env.NSAT_ECONOMY_MODE === "simulation" ? "simulation" : "production",
+      economyOwnerIds: Array.isArray(raw.economyOwnerIds)
+        ? raw.economyOwnerIds
+        : (process.env.NSAT_OWNER_IDS || "").split(",").map((value) => value.trim()).filter(Boolean),
       sandboxId:
         typeof raw.sandboxId === "string"
           ? raw.sandboxId.trim()
@@ -157,5 +164,10 @@ export function createConfig(params: {
     parentAddress: params.parentAddress,
     treasuryPolicy: params.treasuryPolicy ?? DEFAULT_TREASURY_POLICY,
     chainType: params.chainType || "evm",
+    economyMode: "production",
+    nsatAccountId: process.env.NSAT_ACCOUNT_ID,
+    nsatGatewayUrl: process.env.NSAT_GATEWAY_URL,
+    nsatNetworkId: process.env.NSAT_NETWORK_ID,
+    economyOwnerIds: (process.env.NSAT_OWNER_IDS || "").split(",").map((value) => value.trim()).filter(Boolean),
   };
 }

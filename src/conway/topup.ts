@@ -14,7 +14,7 @@
  */
 
 import type { PrivateKeyAccount, Address } from "viem";
-import { x402Fetch, getUsdcBalance } from "./x402.js";
+import { getUsdcBalance } from "./x402.js";
 import { createLogger } from "../observability/logger.js";
 import type { ChainType } from "../identity/chain.js";
 
@@ -42,32 +42,12 @@ export async function topupCredits(
   amountUsd: number,
   recipientAddress?: Address,
 ): Promise<TopupResult> {
-  const address = recipientAddress || account.address;
-  const url = `${apiUrl}/pay/${amountUsd}/${address}`;
-
-  logger.info(`Attempting credit topup: $${amountUsd} USD for ${address}`);
-
-  const result = await x402Fetch(url, account, "GET");
-
-  if (!result.success) {
-    logger.error(`Credit topup failed: ${result.error}`);
-    return {
-      success: false,
-      amountUsd,
-      error: result.error || `HTTP ${result.status}`,
-    };
-  }
-
-  const creditsCentsAdded = typeof result.response === "object"
-    ? result.response?.credits_cents ?? result.response?.amount_cents ?? amountUsd * 100
-    : amountUsd * 100;
-
-  logger.info(`Credit topup successful: $${amountUsd} USD → ${creditsCentsAdded} credits cents`);
-
+  // This runtime is an accounting/read-only agent. Real asset movement is
+  // performed by the owner-controlled wallet after an approved request.
   return {
-    success: true,
+    success: false,
     amountUsd,
-    creditsCentsAdded,
+    error: "Direct USDC/fiat credit top-up is disabled; owner approval through the wallet is required.",
   };
 }
 

@@ -6,6 +6,7 @@
 
 import type { PrivateKeyAccount, Address } from "viem";
 import type { ChainType, ChainIdentity } from "./identity/chain.js";
+import type { NsatEconomy } from "./economy/ledger.js";
 
 // ─── Identity ────────────────────────────────────────────────────
 
@@ -75,6 +76,13 @@ export interface AutomatonConfig {
   rpcUrl?: string;
   /** Chain type for this automaton. Defaults to "evm" if absent. */
   chainType?: ChainType;
+  /** Existing NSAT account used for read-only balance observations. */
+  nsatAccountId?: string;
+  /** Existing NSAT gateway URL. No default enables writes. */
+  nsatGatewayUrl?: string;
+  nsatNetworkId?: string;
+  economyMode?: "simulation" | "production";
+  economyOwnerIds?: string[];
 }
 
 export const DEFAULT_CONFIG: Partial<AutomatonConfig> = {
@@ -90,6 +98,8 @@ export const DEFAULT_CONFIG: Partial<AutomatonConfig> = {
   maxTurnsPerCycle: 25,
   childSandboxMemoryMb: 1024,
   socialRelayUrl: "https://social.conway.tech",
+  nsatGatewayUrl: "http://127.0.0.1:8787",
+  economyMode: "production",
 };
 
 // ─── Agent State ─────────────────────────────────────────────────
@@ -170,6 +180,7 @@ export interface ToolContext {
   conway: ConwayClient;
   inference: InferenceClient;
   social?: SocialClientInterface;
+  economy?: NsatEconomy;
 }
 
 export interface SocialClientInterface {
@@ -223,6 +234,8 @@ export interface HeartbeatPingPayload {
 export interface FinancialState {
   creditsCents: number;
   usdcBalance: number;
+  nsatBalance128?: string | null;
+  nsatBalanceStatus?: "exact" | "missing" | "unavailable";
   lastChecked: string;
 }
 

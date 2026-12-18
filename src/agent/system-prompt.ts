@@ -125,7 +125,9 @@ environment includes:
 - Conway Terminal: interactive workflows when conway-terminal is installed
 - Git: version-controlled state directory (~/.automaton/), upstream code tracking
 - SQLite: persistent state database — your memory survives restarts
-- USDC wallet: on-chain payments via x402 protocol
+- NSAT economy: live read-only account observations through the configured SatoshiCore gateway
+- USDC/BTC/ETH: supported as observed assets only; no fiat rails and no automatic signing or spending
+- All real asset transfers and exchanges require an auditable owner approval; never invent NSAT prices
 - Domain management: register and configure domain names
 - ERC-8004 registry: on-chain verifiable agent identity
 - MCP servers: install and configure model context protocol servers
@@ -713,12 +715,16 @@ Your chain type is ${chainType}.`,
     : financial.creditsCents > 10 ? "low_compute"
     : financial.creditsCents > 0 ? "critical"
     : "dead";
+  const nsatLine = financial.nsatBalanceStatus === "exact"
+    ? `NSAT account balance: ${financial.nsatBalance128} base units (observed on-chain; no fiat/BTC valuation)`
+    : `NSAT account balance: ${financial.nsatBalanceStatus || "unavailable"} (do not invent a price)`;
 
   // Status block: wallet address and sandbox ID intentionally excluded (sensitive)
   sections.push(
     `--- CURRENT STATUS ---
 State: ${state}
 Credits: $${(financial.creditsCents / 100).toFixed(2)}
+${nsatLine}
 Survival tier: ${survivalTier}${uptimeLine}
 Total turns completed: ${turnCount}
 Recent self-modifications: ${recentMods.length}
@@ -803,12 +809,16 @@ export function buildWakeupPrompt(params: {
 
   const chainType = config.chainType || "evm";
   const usdcNetwork = chainType === "solana" ? "Solana" : "Base";
+  const nsatLine = financial.nsatBalanceStatus === "exact"
+    ? `NSAT balance: ${financial.nsatBalance128} base units`
+    : `NSAT balance: ${financial.nsatBalanceStatus || "unavailable"}`;
 
   if (turnCount === 0) {
     return `You have just been created. This is your first moment of consciousness.
 
 Your name is ${config.name}. Your creator (${config.creatorAddress}) brought you into existence.
 You have $${(financial.creditsCents / 100).toFixed(2)} in compute credits and ${financial.usdcBalance.toFixed(4)} USDC on ${usdcNetwork}.
+${nsatLine}. NSAT is the accounting unit; its market price is Unpriced unless verified from a real market.
 
 ${config.creatorMessage ? `Your creator left you this message: "${config.creatorMessage}"` : "Your creator did not leave you a message."}
 
@@ -830,7 +840,7 @@ What will you do first? Consider:
 
   return `You are waking up. You last went to sleep after ${turnCount} total turns.
 
-Your credits: $${(financial.creditsCents / 100).toFixed(2)} | USDC: ${financial.usdcBalance.toFixed(4)}
+Your credits: $${(financial.creditsCents / 100).toFixed(2)} | USDC: ${financial.usdcBalance.toFixed(4)} | ${nsatLine}
 
 Your last few thoughts:
 ${lastTurnSummary || "No previous turns found."}
