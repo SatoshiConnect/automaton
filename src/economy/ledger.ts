@@ -1,7 +1,7 @@
 import { ulid } from "ulid";
 import type { AutomatonDatabase } from "../types.js";
 import { NsatGatewayReadOnly, type NsatAccountObservation } from "./nsat-gateway.js";
-import { isVerifiableQuote, type MarketQuote } from "./exchange-adapter.js";
+import { isVerifiableQuote, type ExchangeReadOnlyAdapter, type MarketQuote } from "./exchange-adapter.js";
 
 export const ECONOMY_STATE_KEY = "nsat_economy_state";
 export const ACCOUNTING_ASSET = "NSAT" as const;
@@ -73,13 +73,18 @@ export class NsatEconomy {
   private readonly mode: EconomyMode;
   private readonly gateway?: NsatGatewayReadOnly;
   private readonly accountId?: string;
+  private readonly marketAdapter?: ExchangeReadOnlyAdapter;
+  private readonly marketRefreshIntervalMs: number;
+  private lastMarketRefreshAt = 0;
   private state: EconomyState;
 
-  constructor(db: AutomatonDatabase, options: {mode?: EconomyMode; ownerIds?: string[]; gatewayUrl?: string; accountId?: string; expectedNetworkId?: string} = {}) {
+  constructor(db: AutomatonDatabase, options: {mode?: EconomyMode; ownerIds?: string[]; gatewayUrl?: string; accountId?: string; expectedNetworkId?: string; marketAdapter?: ExchangeReadOnlyAdapter; marketRefreshIntervalMs?: number} = {}) {
     this.db = db;
     this.mode = options.mode === "production" ? "production" : "simulation";
     this.ownerIds = new Set((options.ownerIds ?? []).filter(Boolean));
     this.accountId = options.accountId?.trim() || undefined;
+    this.marketAdapter = options.marketAdapter;
+    this.marketRefreshIntervalMs = options.marketRefreshIntervalMs ?? 5 * 60_000;
     this.gateway = options.gatewayUrl && this.accountId
       ? new NsatGatewayReadOnly(options.gatewayUrl, options.expectedNetworkId)
       : undefined;
@@ -123,6 +128,28 @@ export class NsatEconomy {
     this.state.liveObservation = observation;
     this.persist();
     return observation;
+  }
+
+  /** Refresh verified crypto market observations without assigning NSAT a price. */
+  async refreshMarketObservations(): Promise<MarketQuote[]> {
+    if (!this.marketAdapter || Date.now() - this.lastMarketRefreshAt < this.marketRefreshIntervalMs) {
+      return [];
+    }
+
+    this.lastMarketRefreshAt = Date.now();
+    const quotes: MarketQuote[] = [];
+    for (const asset of ["BTC", "ETH"] as const) {
+      try {
+        const quote = await this.marketAdapter.getQuote(asset, "USDC");
+        if (quote && isVerifiableQuote(quote)) {
+          this.recordVerifiedMarket(quote);
+          quotes.push(quote);
+        }
+      } catch {
+        // A market data outage must leave the last verified observation intact.
+      }
+    }
+    return quotes;
   }
 
   balance(asset: EconomyAsset = ACCOUNTING_ASSET): number {

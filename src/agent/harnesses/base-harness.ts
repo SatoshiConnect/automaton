@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { createLogger } from "../../observability/logger.js";
 import type { ChatMessage, InferenceToolCall } from "../../types.js";
 import type { TaskNode, TaskResult } from "../../orchestration/task-graph.js";
@@ -56,6 +58,27 @@ export abstract class BaseHarness implements AgentHarness {
     if (this.task.dependencies.length > 0) {
       lines.push(`**Dependencies (completed):** ${this.task.dependencies.join(", ")}`);
     }
+
+    const allowedRoots = this.context.allowedEditRoots ?? [this.context.allowedEditRoot];
+    lines.push(
+      "",
+      "## Authorized Workspace Roots",
+      "",
+      "You may inspect or edit only these exact repository roots:",
+      ...allowedRoots.map((root) => `- ${root}`),
+      "The first root is the current repository; do not prefix it with its own directory name again.",
+      "Use an absolute path when working in a root other than the first one.",
+      "Do not create nested directories named after an authorized root; use the root path exactly.",
+    );
+
+    lines.push("", "## Repository Conventions (detected by host)", "");
+    for (const root of allowedRoots) {
+      lines.push(`- ${root}: ${describeWorkspaceRoot(root)}`);
+    }
+    lines.push(
+      "Before reading a file, list the target root or use rg --files; do not guess paths such as src/main.ts.",
+      "Use only the package manager or test runner detected for the repository. Never install a host-level package to make a task pass.",
+    );
 
     const wisdom = this.context.wisdom;
     if (
@@ -283,4 +306,29 @@ export abstract class BaseHarness implements AgentHarness {
       }
     }
   }
+}
+
+function describeWorkspaceRoot(root: string): string {
+  const markers: string[] = [];
+
+  if (fs.existsSync(path.join(root, "pnpm-lock.yaml"))) markers.push("pnpm");
+  if (fs.existsSync(path.join(root, "package-lock.json"))) markers.push("npm");
+  if (fs.existsSync(path.join(root, "yarn.lock"))) markers.push("yarn");
+  if (fs.existsSync(path.join(root, "manage.py"))) markers.push("Python/Django (manage.py)");
+  if (fs.existsSync(path.join(root, "pyproject.toml"))) markers.push("Python (pyproject.toml)");
+  if (fs.existsSync(path.join(root, "go.mod"))) markers.push("Go");
+
+  try {
+    const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")) as {
+      packageManager?: string;
+      scripts?: Record<string, unknown>;
+    };
+    if (packageJson.packageManager) markers.push(`declares ${packageJson.packageManager}`);
+    const scripts = Object.keys(packageJson.scripts ?? {});
+    if (scripts.length > 0) markers.push(`scripts: ${scripts.slice(0, 8).join(", ")}`);
+  } catch {
+    // A repository may not be JavaScript-based or may not have package.json.
+  }
+
+  return markers.length > 0 ? markers.join("; ") : "inspect repository files before choosing commands";
 }

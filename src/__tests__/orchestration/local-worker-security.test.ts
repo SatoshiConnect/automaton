@@ -47,7 +47,7 @@ describe("agent/general-harness security", () => {
     rmSync(testRoot, { recursive: true, force: true });
   });
 
-  async function createHarness(conway: ConwayClient) {
+  async function createHarness(conway: ConwayClient, localOnly = false) {
     const harness = new GeneralHarness();
     const workspace = new AgentWorkspace("goal-test", path.join(testRoot, "workspace"));
     const context: HarnessContext = {
@@ -70,6 +70,7 @@ describe("agent/general-harness security", () => {
       wisdom: { conventions: [], successes: [], failures: [], gotchas: [] },
       abortSignal: new AbortController().signal,
       goalId: "goal-test",
+      localOnly,
     };
 
     await harness.initialize(
@@ -106,8 +107,9 @@ describe("agent/general-harness security", () => {
     conway: ConwayClient,
     toolName: string,
     args: Record<string, unknown>,
+    localOnly = false,
   ): Promise<string> {
-    const harness = await createHarness(conway);
+    const harness = await createHarness(conway, localOnly);
     const tool = harness.getToolDefs().find((entry) => entry.name === toolName);
     if (!tool) throw new Error(`missing tool: ${toolName}`);
     return tool.execute(args);
@@ -178,5 +180,16 @@ describe("agent/general-harness security", () => {
     const out = await runTool(conway, "write_file", { path: filePath, content: "ok" });
     expect(out).toContain("Wrote 2 bytes");
     expect(readFileSync(filePath, "utf8")).toBe("ok");
+  });
+
+  it("runs local-only shell commands from the allowlisted root", async () => {
+    const conway = createConwayStub({
+      exec: async () => {
+        throw new Error("remote sandbox unavailable");
+      },
+    });
+
+    const out = await runTool(conway, "exec", {command: "pwd"}, true);
+    expect(out.trim()).toBe(testRoot);
   });
 });

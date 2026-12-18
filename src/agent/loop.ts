@@ -64,8 +64,12 @@ import { HarnessRegistry } from "./harness-registry.js";
 import { createWorkerInferenceBridge } from "./worker-inference-bridge.js";
 import { ProviderRegistry } from "../inference/provider-registry.js";
 import { UnifiedInferenceClient } from "../inference/inference-client.js";
+import { resolveLocalModelPolicy } from "../inference/local-model-policy.js";
 import { isIdleOnlyTool } from "./idle-only-tools.js";
 import { NsatEconomy } from "../economy/ledger.js";
+import { CoinbaseReadOnlyAdapter } from "../economy/coinbase-adapter.js";
+import { getConfiguredWorkspaceRoots } from "./workspace-roots.js";
+import { ensureAutonomousBacklogGoal } from "../orchestration/autonomous-backlog.js";
 
 const logger = createLogger("loop");
 const MAX_TOOL_CALLS_PER_TURN = 10;
@@ -80,6 +84,8 @@ const waitMs = (milliseconds: number): Promise<void> =>
 // explicit owner-approved operations.
 const LOCAL_ONLY_MODEL_TOOLS = new Set([
   "nsat_economy_status",
+  "read_market_quote",
+  "self_upgrade",
   "check_nsat_balance",
   "list_goals",
   "get_plan",
@@ -99,6 +105,8 @@ const LOCAL_ONLY_MODEL_TOOLS = new Set([
 
 const LOCAL_ONLY_SINGLE_USE_TOOLS = new Set([
   "nsat_economy_status",
+  "read_market_quote",
+  "self_upgrade",
   "check_nsat_balance",
   "list_goals",
   "get_plan",
@@ -151,12 +159,16 @@ export async function runAgentLoop(
   const installedTools = loadInstalledTools(db);
   const tools = [...builtinTools, ...installedTools];
   const modelTools = getModelTools(tools, localOnly);
+  const marketAdapter = process.env.NSAT_MARKET_DATA === "0"
+    ? undefined
+    : new CoinbaseReadOnlyAdapter({ baseUrl: process.env.NSAT_MARKET_API_URL });
   const economy = new NsatEconomy(db, {
     mode: config.economyMode,
     ownerIds: config.economyOwnerIds,
     gatewayUrl: config.nsatGatewayUrl,
     accountId: config.nsatAccountId,
     expectedNetworkId: config.nsatNetworkId,
+    marketAdapter,
   });
   const toolContext: ToolContext = {
     identity,
@@ -166,6 +178,7 @@ export async function runAgentLoop(
     inference,
     social,
     economy,
+    marketAdapter,
   };
 
   // Initialize inference router (Phase 2.3)
@@ -179,7 +192,24 @@ export async function runAgentLoop(
   // Discover Ollama models if configured
   if (ollamaBaseUrl) {
     const { discoverOllamaModels } = await import("../ollama/discover.js");
-    await discoverOllamaModels(ollamaBaseUrl, db.raw);
+    const discoveredModels = await discoverOllamaModels(ollamaBaseUrl, db.raw);
+    if (discoveredModels.length > 0) {
+      const localPolicy = resolveLocalModelPolicy({
+        installedModelIds: discoveredModels,
+        configuredPrimaryModel: config.inferenceModel,
+        strategy: modelStrategyConfig,
+      });
+      config.inferenceModel = localPolicy.primaryModel;
+      config.modelStrategy = {
+        ...modelStrategyConfig,
+        inferenceModel: localPolicy.primaryModel,
+        lowComputeModel: localPolicy.lowComputeModel,
+        criticalModel: localPolicy.criticalModel,
+      };
+      modelStrategyConfig.inferenceModel = localPolicy.primaryModel;
+      modelStrategyConfig.lowComputeModel = localPolicy.lowComputeModel;
+      modelStrategyConfig.criticalModel = localPolicy.criticalModel;
+    }
   }
   const budgetTracker = new InferenceBudgetTracker(db.raw, modelStrategyConfig);
   const inferenceRouter = new InferenceRouter(db.raw, modelRegistry, budgetTracker);
@@ -253,6 +283,8 @@ export async function runAgentLoop(
         identity,
         config,
         allowedEditRoot: process.cwd(),
+        allowedEditRoots: getConfiguredWorkspaceRoots(process.cwd()),
+        localOnly,
         tools,
         toolContext,
         policyEngine,
@@ -671,6 +703,15 @@ export async function runAgentLoop(
       }
 
       if (orchestrator) {
+        if (localOnly) {
+          const backlog = ensureAutonomousBacklogGoal(
+            db.raw,
+            getConfiguredWorkspaceRoots(process.cwd()),
+          );
+          if (backlog.status === "created") {
+            log(config, `[BACKLOG] Created bounded autonomous goal: ${backlog.title}`);
+          }
+        }
         const orchestratorTick = await orchestrator.tick();
         db.setKV("orchestrator.last_tick", JSON.stringify(orchestratorTick));
         const localWorkersActive = workerPool?.getActiveCount() ?? 0;
@@ -998,6 +1039,7 @@ export async function runAgentLoop(
       // Use a blocklist of mutating tools rather than an allowlist of safe ones.
       const MUTATING_TOOLS = new Set([
         "exec", "write_file", "edit_own_file", "transfer_credits", "topup_credits", "fund_child",
+        "self_upgrade",
         "spawn_child", "start_child", "delete_sandbox", "create_sandbox",
         "install_npm_package", "install_mcp_server", "install_skill",
         "create_skill", "remove_skill", "install_skill_from_git",

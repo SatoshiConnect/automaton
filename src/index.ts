@@ -11,7 +11,7 @@ import fs from "fs";
 import path from "path";
 import { getWallet, getAutomatonDir } from "./identity/wallet.js";
 import { provision, loadApiKeyFromConfig } from "./identity/provision.js";
-import { loadConfig, resolvePath } from "./config.js";
+import { loadConfig, resolvePath, saveConfig } from "./config.js";
 import { createDatabase } from "./state/database.js";
 import { createConwayClient } from "./conway/client.js";
 import { createInferenceClient } from "./conway/inference.js";
@@ -23,6 +23,8 @@ import {
 import { consumeNextWakeEvent, insertWakeEvent } from "./state/database.js";
 import { runAgentLoop } from "./agent/loop.js";
 import { ModelRegistry } from "./inference/registry.js";
+import { discoverOllamaModels } from "./ollama/discover.js";
+import { resolveLocalModelPolicy } from "./inference/local-model-policy.js";
 import { loadSkills } from "./skills/loader.js";
 import { initStateRepo } from "./git/state-versioning.js";
 import { createSocialClient } from "./social/client.js";
@@ -30,7 +32,7 @@ import { PolicyEngine } from "./agent/policy-engine.js";
 import { SpendTracker } from "./agent/spend-tracker.js";
 import { createDefaultRules } from "./agent/policy-rules/index.js";
 import type { AutomatonIdentity, AgentState, Skill, SocialClientInterface } from "./types.js";
-import { DEFAULT_TREASURY_POLICY } from "./types.js";
+import { DEFAULT_MODEL_STRATEGY_CONFIG, DEFAULT_TREASURY_POLICY } from "./types.js";
 import { createLogger, setGlobalLogLevel, StructuredLogger } from "./observability/logger.js";
 import { prettySink } from "./observability/pretty-sink.js";
 import { bootstrapTopup } from "./conway/topup.js";
@@ -318,6 +320,33 @@ async function run(): Promise<void> {
   // "gpt-oss:120b" route to Ollama based on their registered provider, not heuristics.
   const modelRegistry = new ModelRegistry(db.raw);
   modelRegistry.initialize();
+  if (ollamaBaseUrl) {
+    const discoveredModels = await discoverOllamaModels(ollamaBaseUrl, db.raw);
+    if (discoveredModels.length > 0) {
+      const modelStrategy = {
+        ...DEFAULT_MODEL_STRATEGY_CONFIG,
+        ...(config.modelStrategy ?? {}),
+      };
+      const localPolicy = resolveLocalModelPolicy({
+        installedModelIds: discoveredModels,
+        configuredPrimaryModel: config.inferenceModel,
+        strategy: modelStrategy,
+      });
+      config.inferenceModel = localPolicy.primaryModel;
+      config.modelStrategy = {
+        ...modelStrategy,
+        inferenceModel: localPolicy.primaryModel,
+        lowComputeModel: localPolicy.lowComputeModel,
+        criticalModel: localPolicy.criticalModel,
+      };
+      if (localPolicy.changed) {
+        saveConfig(config);
+      }
+      logger.info(
+        `[${new Date().toISOString()}] Local model policy: primary=${localPolicy.primaryModel}, fallback=${localPolicy.lowComputeModel} (${localPolicy.reason})`,
+      );
+    }
+  }
   const inference = createInferenceClient({
     apiUrl: config.conwayApiUrl,
     apiKey: effectiveApiKey,

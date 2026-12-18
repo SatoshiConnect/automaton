@@ -14,6 +14,7 @@ import { HarnessRegistry } from "../agent/harness-registry.js";
 import { completeTask, failTask } from "./task-graph.js";
 import type { TaskNode } from "./task-graph.js";
 import { AgentWorkspace } from "./workspace.js";
+import { getTaskById } from "../state/database.js";
 import type {
   AutomatonConfig,
   AutomatonIdentity,
@@ -25,6 +26,8 @@ import type {
 } from "../types.js";
 import type { Database } from "better-sqlite3";
 import type { PolicyEngine } from "../agent/policy-engine.js";
+import { getConfiguredWorkspaceRoots, normalizeWorkspaceRoots } from "../agent/workspace-roots.js";
+import { filterWorkerToolCatalog, validateWorkerCompletion } from "../agent/worker-security.js";
 
 const logger = createLogger("orchestration.local-worker");
 const DEFAULT_ALLOWED_EDIT_ROOT = process.cwd();
@@ -38,6 +41,8 @@ interface LocalWorkerConfig {
   identity: AutomatonIdentity;
   config: AutomatonConfig;
   allowedEditRoot?: string;
+  allowedEditRoots?: string[];
+  localOnly?: boolean;
   tools?: AutomatonTool[];
   toolContext?: ToolContext;
   policyEngine?: PolicyEngine;
@@ -48,7 +53,16 @@ interface LocalWorkerConfig {
 export class LocalWorkerPool {
   private activeWorkers = new Map<string, { promise: Promise<void>; abortController: AbortController }>();
 
-  constructor(private readonly config: LocalWorkerConfig) {}
+  constructor(private readonly config: LocalWorkerConfig) {
+    // Local workers live inside the parent process. After a restart, their
+    // registry rows cannot still represent live processes. Mark only local
+    // rows stopped so the orchestrator can safely requeue their tasks.
+    this.config.db
+      .prepare(
+        "UPDATE children SET status = 'stopped', last_checked = datetime('now') WHERE address LIKE 'local://%' AND status IN ('running', 'healthy')",
+      )
+      .run();
+  }
 
   spawn(task: TaskNode): { address: string; name: string; sandboxId: string } {
     const workerId = `local-worker-${ulid()}`;
@@ -111,11 +125,18 @@ export class LocalWorkerPool {
   private async runWorker(workerId: string, task: TaskNode, signal: AbortSignal): Promise<void> {
     const harness = this.config.harnessRegistry.createForRole(task.agentRole);
     const workspace = new AgentWorkspace(task.goalId);
-    const allowedEditRoot = path.resolve(this.config.allowedEditRoot ?? DEFAULT_ALLOWED_EDIT_ROOT);
+    const allowedEditRoots = normalizeWorkspaceRoots(
+      this.config.allowedEditRoots
+        ?? (this.config.allowedEditRoot ? [this.config.allowedEditRoot] : getConfiguredWorkspaceRoots(DEFAULT_ALLOWED_EDIT_ROOT)),
+    );
+    const allowedEditRoot = allowedEditRoots[0];
+    const workerTools = filterWorkerToolCatalog(this.config.tools ?? [], this.config.localOnly ?? false);
     const workerIdentity = createWorkerIdentity(this.config.identity, workerId, task.agentRole);
     const context: HarnessContext = {
       workspaceRoot: workspace.basePath,
       allowedEditRoot,
+      allowedEditRoots,
+      localOnly: this.config.localOnly,
       workspace,
       identity: workerIdentity,
       config: this.config.config,
@@ -128,7 +149,7 @@ export class LocalWorkerPool {
       wisdom: buildWisdomFromGoal(this.config.db, task.goalId, workspace),
       abortSignal: signal,
       goalId: task.goalId,
-      toolCatalog: this.config.tools,
+      toolCatalog: workerTools,
       toolContext: this.config.toolContext
         ? {
             ...this.config.toolContext,
@@ -153,9 +174,18 @@ export class LocalWorkerPool {
 
     try {
       await harness.initialize(task, context);
-      const result = await harness.execute();
+      const result = validateWorkerCompletion(task, await harness.execute());
 
       if (result.success) {
+        const currentTask = getTaskById(this.config.db, task.id);
+        if (currentTask && ["completed", "failed", "cancelled"].includes(currentTask.status)) {
+          logger.warn("Local worker finished after task was already resolved; preserving terminal result", {
+            workerId,
+            taskId: task.id,
+            status: currentTask.status,
+          });
+          return;
+        }
         completeTask(this.config.db, task.id, result);
         logger.info("Local worker completed task", {
           workerId,
@@ -176,6 +206,16 @@ export class LocalWorkerPool {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const currentTask = getTaskById(this.config.db, task.id);
+      if (currentTask && ["completed", "failed", "cancelled"].includes(currentTask.status)) {
+        logger.warn("Local worker error arrived after task was already resolved", {
+          workerId,
+          taskId: task.id,
+          status: currentTask.status,
+          error: message,
+        });
+        return;
+      }
       logger.error(`[WORKER ${workerId}] Harness execution failed: ${message}`);
       failTask(this.config.db, task.id, message, true);
     }

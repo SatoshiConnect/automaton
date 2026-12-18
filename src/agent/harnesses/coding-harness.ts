@@ -7,6 +7,8 @@ import { BaseHarness } from "./base-harness.js";
 import type { HarnessTool } from "../harness-types.js";
 import { getForbiddenCommandMatch, isForbiddenCommand } from "../policy-rules/command-safety.js";
 import { isSensitiveFile } from "../policy-rules/path-protection.js";
+import { confineToWorkspace as confineToAllowedWorkspace } from "../workspace-roots.js";
+import { getLocalWorkerCommandBlock } from "../worker-security.js";
 
 const MAX_EXEC_TIMEOUT_MS = 60_000;
 const MAX_READ_SIZE = 20_000;
@@ -33,6 +35,11 @@ or review code to complete this task.
 5. Use patch_file for surgical edits to existing files. Use write_file only for new files.
 6. When done, call task_done with a summary of changes made and test results.
 7. If you cannot complete the task, call task_done explaining what you tried and why it failed.
+8. File access is limited to the explicitly allowlisted workspace roots supplied by the host.
+   Use absolute paths when switching between allowlisted repositories; never access a sibling
+   project or home-directory credentials.
+9. Use the package manager and scripts already declared by the target repository. Never install
+   global packages or change the host environment to make a task pass.
 
 ## Anti-Loop Rules
 
@@ -80,11 +87,20 @@ When calling task_done, provide:
           if (forbidden || isForbiddenCommand(command)) {
             return `Blocked: ${forbidden?.description ?? "Forbidden command pattern"}`;
           }
+          const localOnlyBlock = getLocalWorkerCommandBlock(
+            command,
+            this.context.localOnly ?? false,
+            this.context.allowedEditRoots ?? [this.context.allowedEditRoot],
+          );
+          if (localOnlyBlock) return `Blocked: ${localOnlyBlock}`;
+          if (this.context.localOnly) {
+            return localExec(command, timeoutMs, this.context.allowedEditRoot);
+          }
           try {
             const result = await this.context.conway.exec(command, timeoutMs);
             return formatExecResult(result.stdout ?? "", result.stderr ?? "");
           } catch {
-            return localExec(command, timeoutMs);
+            return localExec(command, timeoutMs, this.context.allowedEditRoot);
           }
         },
       },
@@ -102,7 +118,7 @@ When calling task_done, provide:
         execute: async (args) => {
           const filePath = args.path as string;
           const content = args.content as string;
-          const confined = confineToWorkspace(filePath, this.context.allowedEditRoot);
+          const confined = confineToAllowedWorkspace(filePath, this.context.allowedEditRoots ?? [this.context.allowedEditRoot]);
           if (typeof confined !== "string") {
             return confined.error;
           }
@@ -140,7 +156,7 @@ When calling task_done, provide:
           if (isSensitiveFile(filePath)) {
             return `Blocked: sensitive file "${filePath}"`;
           }
-          const confined = confineToWorkspace(filePath, this.context.allowedEditRoot);
+          const confined = confineToAllowedWorkspace(filePath, this.context.allowedEditRoots ?? [this.context.allowedEditRoot]);
           if (typeof confined !== "string") {
             return confined.error;
           }
@@ -179,7 +195,7 @@ When calling task_done, provide:
           const filePath = args.path as string;
           const search = args.search as string;
           const replace = args.replace as string;
-          const confined = confineToWorkspace(filePath, this.context.allowedEditRoot);
+          const confined = confineToAllowedWorkspace(filePath, this.context.allowedEditRoots ?? [this.context.allowedEditRoot]);
           if (typeof confined !== "string") {
             return confined.error;
           }
@@ -220,7 +236,7 @@ When calling task_done, provide:
         },
         execute: async (args) => {
           const dirPath = (args.path as string) || ".";
-          const confined = confineToWorkspace(dirPath, this.context.allowedEditRoot);
+          const confined = confineToAllowedWorkspace(dirPath, this.context.allowedEditRoots ?? [this.context.allowedEditRoot]);
           if (typeof confined !== "string") {
             return confined.error;
           }
@@ -280,20 +296,6 @@ When calling task_done, provide:
   }
 }
 
-function confineToWorkspace(
-  filePath: string,
-  allowedRoot: string,
-): string | { error: string } {
-  const expanded = filePath.startsWith("~")
-    ? path.join(allowedRoot, filePath.slice(1))
-    : filePath;
-  const resolved = path.resolve(allowedRoot, expanded);
-  if (resolved !== allowedRoot && !resolved.startsWith(allowedRoot + path.sep)) {
-    return { error: `Blocked: path "${filePath}" resolves outside workspace (${allowedRoot})` };
-  }
-  return resolved;
-}
-
 function formatExecResult(stdout: string, stderr: string): string {
   const out = stdout.length > MAX_EXEC_OUTPUT
     ? stdout.slice(0, MAX_EXEC_OUTPUT) + `\n[TRUNCATED: ${stdout.length - MAX_EXEC_OUTPUT} chars]`
@@ -304,9 +306,9 @@ function formatExecResult(stdout: string, stderr: string): string {
   return err ? `stdout:\n${out}\nstderr:\n${err}` : out || "(no output)";
 }
 
-function localExec(command: string, timeoutMs: number): Promise<string> {
+function localExec(command: string, timeoutMs: number, cwd: string): Promise<string> {
   return new Promise((resolve) => {
-    execCb(command, { timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    execCb(command, { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       if (error && !stdout && !stderr) {
         resolve(`exec error: ${error.message}`);
         return;

@@ -9,6 +9,8 @@ import { sanitizeToolResult } from "../injection-defense.js";
 import { executeTool } from "../tools.js";
 import { getForbiddenCommandMatch, isForbiddenCommand } from "../policy-rules/command-safety.js";
 import { isSensitiveFile } from "../policy-rules/path-protection.js";
+import { confineToWorkspace as confineToAllowedWorkspace } from "../workspace-roots.js";
+import { getLocalWorkerCommandBlock, LOCAL_ONLY_BLOCKED_TOOLS } from "../worker-security.js";
 
 const MAX_EXEC_TIMEOUT_MS = 30_000;
 const MAX_READ_SIZE = 10_000;
@@ -86,8 +88,10 @@ is to complete this task efficiently and report your results.
 5. Do NOT call tools after calling task_done.
 6. Be efficient. Minimize unnecessary tool calls. Every tool call costs money.
 7. You have a limited turn budget. Do not waste turns on status checks.
-8. NEVER check your own balance or credits. That is not your job.
-9. NEVER call check_credits, check_usdc_balance, or system_synopsis unless
+8. File reads and writes are confined to the exact workspace roots supplied by the host.
+   Treat other repositories and home-directory files as inaccessible.
+9. NEVER check your own balance or credits. That is not your job.
+10. NEVER call check_credits, check_usdc_balance, or system_synopsis unless
 the task specifically requires financial information.
 
 ## Anti-Loop Rules
@@ -131,11 +135,20 @@ When calling task_done, provide:
           if (forbidden || isForbiddenCommand(command)) {
             return `Blocked: ${forbidden?.description ?? "Forbidden command pattern detected"}`;
           }
+          const localOnlyBlock = getLocalWorkerCommandBlock(
+            command,
+            this.context.localOnly ?? false,
+            this.context.allowedEditRoots ?? [this.context.allowedEditRoot],
+          );
+          if (localOnlyBlock) return `Blocked: ${localOnlyBlock}`;
+          if (this.context.localOnly) {
+            return localExec(command, timeoutMs, this.context.allowedEditRoot);
+          }
           try {
             const result = await this.context.conway.exec(command, timeoutMs);
             return formatExecResult(result.stdout ?? "", result.stderr ?? "");
           } catch {
-            return localExec(command, timeoutMs);
+            return localExec(command, timeoutMs, this.context.allowedEditRoot);
           }
         },
       },
@@ -153,7 +166,7 @@ When calling task_done, provide:
         execute: async (args) => {
           const filePath = args.path as string;
           const content = args.content as string;
-          const confined = confineToWorkspace(filePath, this.context.allowedEditRoot);
+          const confined = confineToAllowedWorkspace(filePath, this.context.allowedEditRoots ?? [this.context.allowedEditRoot]);
           if (typeof confined !== "string") {
             return confined.error;
           }
@@ -189,7 +202,7 @@ When calling task_done, provide:
           if (isSensitiveFile(filePath)) {
             return `Blocked: cannot read sensitive file "${filePath}"`;
           }
-          const confined = confineToWorkspace(filePath, this.context.allowedEditRoot);
+          const confined = confineToAllowedWorkspace(filePath, this.context.allowedEditRoots ?? [this.context.allowedEditRoot]);
           if (typeof confined !== "string") {
             return confined.error;
           }
@@ -288,6 +301,7 @@ When calling task_done, provide:
     ]);
     const wrappedTools = toolCatalog
       .filter((tool) => GENERAL_WRAPPED_TOOL_ALLOWLIST.has(tool.name))
+      .filter((tool) => !(this.context.localOnly && LOCAL_ONLY_BLOCKED_TOOLS.has(tool.name)))
       .filter((tool) => !reservedToolNames.has(tool.name))
       .map((tool) => this.createWrappedTool(tool, toolCatalog));
 
@@ -376,20 +390,6 @@ When calling task_done, provide:
   }
 }
 
-function confineToWorkspace(
-  filePath: string,
-  allowedRoot: string,
-): string | { error: string } {
-  const expanded = filePath.startsWith("~")
-    ? path.join(allowedRoot, filePath.slice(1))
-    : filePath;
-  const resolved = path.resolve(allowedRoot, expanded);
-  if (resolved !== allowedRoot && !resolved.startsWith(allowedRoot + path.sep)) {
-    return { error: `Blocked: path "${filePath}" resolves outside workspace (${allowedRoot})` };
-  }
-  return resolved;
-}
-
 function formatExecResult(stdout: string, stderr: string): string {
   const out = stdout.length > MAX_EXEC_OUTPUT
     ? stdout.slice(0, MAX_EXEC_OUTPUT) + `\n[TRUNCATED: ${stdout.length - MAX_EXEC_OUTPUT} chars]`
@@ -400,9 +400,9 @@ function formatExecResult(stdout: string, stderr: string): string {
   return err ? `stdout:\n${out}\nstderr:\n${err}` : out || "(no output)";
 }
 
-function localExec(command: string, timeoutMs: number): Promise<string> {
+function localExec(command: string, timeoutMs: number, cwd: string): Promise<string> {
   return new Promise((resolve) => {
-    execCb(command, { timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    execCb(command, { cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       if (error && !stdout && !stderr) {
         resolve(`exec error: ${error.message}`);
         return;

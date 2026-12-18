@@ -7,6 +7,7 @@
 import type { PrivateKeyAccount, Address } from "viem";
 import type { ChainType, ChainIdentity } from "./identity/chain.js";
 import type { NsatEconomy } from "./economy/ledger.js";
+import type { ExchangeReadOnlyAdapter } from "./economy/exchange-adapter.js";
 
 // ─── Identity ────────────────────────────────────────────────────
 
@@ -181,6 +182,7 @@ export interface ToolContext {
   inference: InferenceClient;
   social?: SocialClientInterface;
   economy?: NsatEconomy;
+  marketAdapter?: ExchangeReadOnlyAdapter;
 }
 
 export interface SocialClientInterface {

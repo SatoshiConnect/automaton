@@ -292,7 +292,40 @@ export function createBuiltinTools(sandboxId: string): AutomatonTool[] {
       category: "financial",
       riskLevel: "safe",
       parameters: {type: "object", properties: {}},
-      execute: async (_args, ctx) => JSON.stringify(ctx.economy?.snapshot() ?? {accountingAsset: "NSAT", status: "unconfigured"}, null, 2),
+      execute: async (_args, ctx) => {
+        if (ctx.economy) await ctx.economy.refreshMarketObservations();
+        return JSON.stringify(ctx.economy?.snapshot() ?? {accountingAsset: "NSAT", status: "unconfigured"}, null, 2);
+      },
+    },
+    {
+      name: "read_market_quote",
+      description: "Read a live crypto-to-USDC quote and 24h liquidity observation. Read-only: no order, transfer, fiat conversion, or NSAT pricing.",
+      category: "financial",
+      riskLevel: "safe",
+      parameters: {
+        type: "object",
+        properties: {
+          base: {type: "string", enum: ["BTC", "ETH", "USDC"]},
+          quote: {type: "string", enum: ["USDC"]},
+        },
+        required: ["base", "quote"],
+      },
+      execute: async (args, ctx) => {
+        if (!ctx.marketAdapter) return "Market adapter is not configured; no price was inferred.";
+        const quote = await ctx.marketAdapter.getQuote(
+          args.base as "BTC" | "ETH" | "USDC",
+          args.quote as "USDC",
+        );
+        if (!quote) return "No fresh, verifiable market observation was available; no price was inferred.";
+        if (ctx.economy) {
+          try {
+            ctx.economy.recordVerifiedMarket(quote);
+          } catch {
+            // Keep the read-only observation available even if ledger validation rejects it.
+          }
+        }
+        return JSON.stringify(quote, null, 2);
+      },
     },
     {
       name: "request_economy_transaction",
@@ -456,6 +489,43 @@ export function createBuiltinTools(sandboxId: string): AutomatonTool[] {
 
         const msg = `File edited: ${filePath} (audited + git-committed)`;
         return result.error ? `${msg}\nWarning: ${result.error}` : msg;
+      },
+    },
+    {
+      name: "self_upgrade",
+      description:
+        "Queue one bounded, auditable self-upgrade cycle in the development workspace. The cycle uses the orchestrator, tests, security evidence, and rollback-friendly git history. It cannot modify protected policy/identity files, deploy, publish, or transact assets.",
+      category: "self_mod",
+      riskLevel: "dangerous",
+      parameters: {
+        type: "object",
+        properties: {
+          objective: {
+            type: "string",
+            description: "One measurable improvement objective, maximum 500 characters",
+          },
+        },
+        required: ["objective"],
+      },
+      execute: async (args, ctx) => {
+        const { beginSelfUpgrade } = await import("../self-mod/self-upgrade.js");
+        const { getConfiguredWorkspaceRoots } = await import("./workspace-roots.js");
+        const result = beginSelfUpgrade(
+          ctx.db.raw,
+          String(args.objective ?? ""),
+          getConfiguredWorkspaceRoots(process.cwd()),
+        );
+        const { logModification } = await import("../self-mod/audit-log.js");
+        logModification(
+          ctx.db,
+          "code_edit",
+          `${result.created ? "Queued" : "Reused"} self-upgrade ${result.state.id}: ${result.state.objective}`,
+          { reversible: true },
+        );
+        return JSON.stringify({
+          ...result,
+          nextStep: "The orchestrator will execute the queued development goal and require implementation/test evidence before completion.",
+        }, null, 2);
       },
     },
     {
@@ -3031,6 +3101,8 @@ Model: ${ctx.inference.getDefaultModel()}
           return `Task "${input}" not found. Use list_goals to see tasks with their IDs.`;
         if (task.status === "completed")
           return `Task "${task.title}" is already completed.`;
+        if (task.assignedTo?.startsWith("local://"))
+          return `Task "${task.title}" is assigned to an active local worker. Wait for the worker result instead of completing it from the parent agent.`;
 
         const result = {
           success: true,
