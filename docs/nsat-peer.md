@@ -2,7 +2,7 @@
 
 Standalone opt-in Automaton worker. No real transfers, no keys for wallets, no blockchain verification. Signed reports are external inputs, not produced by this worker. Only run with non-sensitive samples and a disposable ledger. This is separate from --run and --nsat-budget. Existing Automaton tools are NOT governed by this ledger.
 
-Use the project's Node dependencies including better-sqlite3 and a locally installed Ollama model. Run one worker per DB under an isolated user with no wallet access. Use dedicated client/server TLS certificates from your private CA, one per device. Exchange SHA256 certificate fingerprints out of band. Use absolute paths, private file permissions, distinct bot accounts and a private network. Only allow the local Ollama endpoint and approved peer destinations. Never commit the config, keys, DB or job inputs.
+Use Node 24 with node:sqlite and a locally installed Ollama model. The peer script runs independently of the main TypeScript build. Run one worker per DB under an isolated user with no wallet access. Use dedicated client/server TLS certificates from your private CA, one per device. Exchange SHA256 certificate fingerprints out of band. Use absolute paths, private file permissions, distinct bot accounts and a private network. Only allow the local Ollama endpoint and approved peer destinations. Never commit the config, keys, DB or job inputs.
 
 Example config (replace placeholders). All amounts are strings in NSAT base units. Account checks are format only.
 ```json
@@ -46,3 +46,14 @@ Use network "NSAT Mainnet ; October 2026 ; bc3098829fffc717", asset "NSAT". Amou
 * account-v1 payload: kind, network, asset, account, balance, sequence (string), complete=true, timeMs (Unix milliseconds), totalDebits (all debits including fees from account inception). Refresh within 60 seconds. Gateway defaults to http://127.0.0.1:8787. Snapshot must agree with balance128 and seqnum.
 
 Reservations are local only. One dedicated account and one database per worker. Never use the owner's wallet. An external signer must independently enforce the same policy with fresh ledger state, pending obligations, destination binding, fees and deduplication before any real payment. No automatic transfer is implemented. Do not pay rejected jobs or release holds on uncertain payments.
+
+## Peer pilot commands and release boundary
+
+Run node scripts/nsat-peer.test.mjs with Node 24 and OpenSSL 3. This starts two temporary loopback peers, a mock gateway and mock inference. It signs fixture statements only, never a payment. No live wallet or mainnet credentials needed.
+
+- profile prints the node fingerprint and advertised offers. audit requires a fresh signed account statement and loopback gateway. Sequence and total debits cannot decrease relative to the locally observed watermark.
+- prices shows local attested service prices in base units; there is no exchange quote.
+- prepare-payment JOB_ID locks a delivered outgoing job and emits a short-lived unsigned proposal. Never submit automatically. A locked job remains held even after expiry pending independent settlement review. Preserve stdout securely. There is no live signer or automatic unlock.
+- Optional directory and directoryPublicKey point to a local signed envelope and a separate trusted Ed25519 public key. Payload contains kind peer-directory-v1, asset NSAT, network as above, expires (epoch milliseconds within 24h) and peers (id, account, url). Set directoryHosts to explicitly permitted URL hosts including nondefault ports. Imported peers still require mTLS and never receive auto-routed content. Reload by restarting. This is federated membership, not public internet crawling.
+
+No production clearance. The external verifier, independent signer, chain inclusion evidence, exact fee settlement, full history reconciliation, device integration and recovery after interrupted payments remain deployment dependencies. Never give this process any wallet secret. A signed report alone does not establish ledger truth.
