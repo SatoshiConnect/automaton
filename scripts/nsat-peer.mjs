@@ -1,4 +1,5 @@
 // Opt-in peer worker. No shell, private wallet keys, agent plugins or cloud fallback.
+import {createPublicKey,verify} from 'node:crypto'
 import fs from 'node:fs'
 import https from 'node:https'
 import { X509Certificate, randomUUID, createHash } from 'node:crypto'
@@ -31,16 +32,65 @@ atomic(()=>{
   if(!db.prepare('SELECT 1 FROM identity').get()) db.prepare('INSERT INTO identity VALUES(?,?)').run(id,c.account)
   check(db.prepare('SELECT 1 FROM identity WHERE id=? AND account=?').get(id,c.account))
 })
+const network='NSAT Mainnet ; October 2026 ; bc3098829fffc717'
+db.exec('CREATE TABLE IF NOT EXISTS proofs(tx TEXT PRIMARY KEY,j TEXT UNIQUE, envelope TEXT NOT NULL)')
+function signed(envelope){
+  const key=createPublicKey(fs.readFileSync(c.verifierPublicKey))
+  check(key.asymmetricKeyType==='ed25519' && typeof envelope.payload==='string')
+  check(verify(null,Buffer.from(envelope.payload),key,Buffer.from(envelope.signature,'base64')))
+  return JSON.parse(envelope.payload)
+}
+function proof(x,envelope){
+  const r=signed(envelope)
+  const [from,to]=x.dir==='in'?[x.account,c.account]:[c.account,x.account]
+  check(r.network===network && r.asset==='NSAT' && r.final===true && r.success===true &&
+    r.kind==='job-payment-v1' && r.job===x.j && r.from===from && r.to===to &&
+    from!==c.owner && to!==c.owner && r.units===x.price && typeof r.tx==='string' &&
+    /^[a-f0-9]{64}$/.test(r.tx) && r.resultHash===createHash('sha256').update(x.result).digest('hex'))
+  if(r.fee!=='0')units(r.fee)
+  return r
+}
+let liquid=0n, debits=0n
+async function reconcile(){
+  const base=c.gateway||'http://127.0.0.1:8787'
+  check(/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(base))
+  async function get(path){
+    const r=await fetch(base+'/api/v1/'+path,{redirect:'error',signal:AbortSignal.timeout(8000)})
+    check(r.ok)
+    return r.json()
+  }
+  const status=await get('network/status')
+  check(status.gateway==='ok' && status.network===network)
+  const account=await get('account?acc='+c.account)
+  check(account.status!=='not_found')
+  const view=signed(JSON.parse(fs.readFileSync(c.statement,'utf8')))
+  check(view.kind==='account-v1' && view.network===network && view.asset==='NSAT' &&
+    view.account===c.account && view.balance===account.balance128 && view.complete===true &&
+    account.seqnum!=null && view.sequence===String(account.seqnum) &&
+    Number.isSafeInteger(view.timeMs) && Math.abs(Date.now()-view.timeMs)<60000)
+  debits=view.totalDebits==='0'?0n:units(view.totalDebits)
+  liquid=units(account.balance128)
+}
 function budget(){
   let earned=0n, spent=0n, held=0n
   for(const x of rows()){
-    if(x.dir==='in' && x.state==='paid') earned+=units(x.price)
+    if(x.state==='paid'){
+      const saved=db.prepare('SELECT envelope FROM proofs WHERE j=? AND tx=?').get(x.j,x.tx)
+      check(saved)
+      const r=proof(x,JSON.parse(saved.envelope))
+      check(r.tx===x.tx)
+      if(x.dir==='in')earned+=units(x.price)
+      else spent+=BigInt(r.fee)
+    }
     if(x.dir==='out') {
       if(x.state==='paid') spent+=units(x.price)
-      else if(x.state!=='rejected') held+=units(x.price)
+      else if(x.state!=='rejected') held+=units(x.price)+units(c.maxFee)
     }
   }
-  return {earned:String(earned),spent:String(spent),held:String(held),available:String(earned-spent-held)}
+  if(debits>spent)spent=debits
+  const net=earned-spent
+  const remaining=(net<liquid?net:liquid)-held
+  return {earned:String(earned),spent:String(spent),held:String(held),available:String(remaining>0n?remaining:0n)}
 }
 const skills=['summarize','translate-th','review']
 function add(x,dir,p){
@@ -49,7 +99,7 @@ function add(x,dir,p){
   const cost=units(x.price)
   if(dir==='in'){
     check(x.price===c.offers[x.skill] && rows().filter(y=>y.dir==='in' && ['queued','running'].includes(y.state)).length<8)
-  }else check(cost<=units(c.maxJob) && cost<=BigInt(budget().available))
+  }else check(cost<=units(c.maxJob) && cost+units(c.maxFee)<=BigInt(budget().available))
   db.prepare("INSERT INTO jobs VALUES(?,?,?,?,?,?,?,NULL,'queued',NULL)").run(x.j,dir,p.id,p.account,x.skill,x.price,x.body)
 }
 async function read(stream){
@@ -135,6 +185,29 @@ case 'serve': {
   await tick()
   break
 }
+case 'route': {
+  check(skills.includes(a))
+  const limit=units(b)
+  const history=rows().filter(x=>x.dir==='out')
+  const options=await Promise.all(c.peers.filter(p=>p.auto===true).map(async p=>{
+    try{
+      const offer=await send(p,{op:'offers'})
+      const price=offer.offers[a]
+      check(offer.account===p.account && units(price)<=limit)
+      const score=history.filter(x=>x.peer===p.id).reduce((n,x)=>n+(x.state==='paid'?1:x.state==='rejected'?-1:0),0)
+      return {p,price,score}
+    }catch{return null}
+  }))
+  const pick=options.filter(Boolean).sort((x,y)=>y.score-x.score ||
+    (BigInt(x.price)<BigInt(y.price)?-1:BigInt(x.price)>BigInt(y.price)?1:0))[0]
+  check(pick)
+  const x={j:randomUUID(),skill:a,price:pick.price,body:fs.readFileSync(d,'utf8')}
+  await reconcile()
+  atomic(()=>add(x,'out',pick.p))
+  print({reserved:x.j,peer:pick.p.id,price:x.price})
+  print(await sync(x.j))
+  break
+}
 case 'market':
   print(await Promise.all(c.peers.map(async p=>{
     try{return {id:p.id,offers:(await send(p,{op:'offers'})).offers}}
@@ -146,6 +219,7 @@ case 'swarm': {
   const batch=JSON.parse(fs.readFileSync(a,'utf8'))
   check(Array.isArray(batch) && batch.length>0 && batch.length<=8)
   const tasks=batch.map(t=>({j:randomUUID(),peer:t.peer,skill:t.skill,price:t.price,body:fs.readFileSync(t.file,'utf8')}))
+  await reconcile()
   atomic(()=>{for(const task of tasks)add(task,'out',peers.get(task.peer))})
   print({reserved:tasks.map(t=>t.j)})
   print(await Promise.all(tasks.map(async t=>{
@@ -155,6 +229,7 @@ case 'swarm': {
 }
 case 'hire': {
   const x={j:randomUUID(),skill:b,price:d,body:fs.readFileSync(e,'utf8')}
+  await reconcile()
   atomic(()=>add(x,'out',peers.get(a)))
   print({reserved:x.j})
   print(await sync(x.j))
@@ -175,26 +250,25 @@ case 'invoice': {
   print({asset:'NSAT',from,to,units:x.price,job:x.j,resultHash:createHash('sha256').update(x.result).digest('hex'),submitted:false})
   break
 }
-case 'attest': {
-  // Local operator assertion only. It never grants a signing capability.
-  const receipt=JSON.parse(fs.readFileSync(a,'utf8'))
+case 'settle': {
+  const envelope=JSON.parse(fs.readFileSync(a,'utf8'))
   atomic(()=>{
-    const x=job(receipt.job)
-    check(x?.state==='delivered' && receipt.asset==='NSAT' && receipt.network==='NSAT Mainnet' && receipt.final===true)
-    const [from,to]=x.dir==='in'?[x.account,c.account]:[c.account,x.account]
-    check(receipt.from===from && receipt.to===to && receipt.units===x.price && /^[a-f0-9]{64}$/.test(receipt.tx) && typeof receipt.tx==='string')
-    check(receipt.resultHash===createHash('sha256').update(x.result).digest('hex'))
-    db.prepare("UPDATE jobs SET state='paid',tx=? WHERE j=?").run(receipt.tx,x.j)
+    const x=job(b)
+    check(x?.state==='delivered')
+    const r=proof(x,envelope)
+    db.prepare('INSERT INTO proofs VALUES(?,?,?)').run(r.tx,x.j,JSON.stringify(envelope))
+    db.prepare("UPDATE jobs SET state='paid',tx=? WHERE j=?").run(r.tx,x.j)
   })
-  print(budget())
+  print({recorded:b})
   break
 }
 case 'status':
+  try{await reconcile()}catch{console.error('Live balance unavailable or zero. Hiring disabled.')}
   print({id,budget:budget(),jobs:rows().map(({j,dir,peer,skill,state,price})=>({j,dir,peer,skill,state,price})),
     reputation:c.peers.map(p=>{
       const history=rows().filter(x=>x.peer===p.id && x.dir==='out')
       return {id:p.id,paid:history.filter(x=>x.state==='paid').length,rejected:history.filter(x=>x.state==='rejected').length}
     })})
   break
-default:throw Error('Expected serve, market, swarm, hire, sync, result, retry, reject, invoice, attest or status')
+default:throw Error('Expected serve, market, route, swarm, hire, sync, result, retry, reject, invoice, settle or status')
 }
