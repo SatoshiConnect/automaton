@@ -71,6 +71,12 @@ function send(p,msg){
 }
 function incoming(p,m){
   check(p && m.asset==='NSAT' && m.account===p.account && m.to===c.account)
+  if(m.op==='invoice'){
+    const x=job(m.j)
+    check(x?.dir==='in' && x.peer===p.id && x.account===p.account && x.state==='delivered')
+    return {asset:'NSAT',from:p.account,to:c.account,units:x.price,job:x.j,
+      resultHash:createHash('sha256').update(x.result).digest('hex'),submitted:false}
+  }
   if(m.op==='offers')return {offers:c.offers,account:c.account}
   check(m.op==='submit')
   let x=job(m.j)
