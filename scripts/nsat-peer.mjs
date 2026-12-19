@@ -135,6 +135,18 @@ case 'market':
     catch{return {id:p.id,offline:true}}
   })))
   break
+case 'swarm': {
+  // Each file is explicitly shared with one named peer. Reserve the whole batch or none.
+  const batch=JSON.parse(fs.readFileSync(a,'utf8'))
+  check(Array.isArray(batch) && batch.length>0 && batch.length<=8)
+  const tasks=batch.map(t=>({j:randomUUID(),peer:t.peer,skill:t.skill,price:t.price,body:fs.readFileSync(t.file,'utf8')}))
+  atomic(()=>{for(const task of tasks)add(task,'out',peers.get(task.peer))})
+  print({reserved:tasks.map(t=>t.j)})
+  print(await Promise.all(tasks.map(async t=>{
+    try{return await sync(t.j)}catch{return {j:t.j,state:'retry-sync'}}
+  })))
+  break
+}
 case 'hire': {
   const x={j:randomUUID(),skill:b,price:d,body:fs.readFileSync(e,'utf8')}
   atomic(()=>add(x,'out',peers.get(a)))
@@ -178,5 +190,5 @@ case 'status':
       return {id:p.id,paid:history.filter(x=>x.state==='paid').length,rejected:history.filter(x=>x.state==='rejected').length}
     })})
   break
-default:throw Error('Expected serve, market, hire, sync, result, retry, reject, invoice, attest or status')
+default:throw Error('Expected serve, market, swarm, hire, sync, result, retry, reject, invoice, attest or status')
 }
