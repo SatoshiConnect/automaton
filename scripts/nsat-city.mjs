@@ -23,7 +23,12 @@ function snapshot(){
   }catch{unverified++}
  }
  const worker=db.prepare("SELECT beat,recovered FROM worker WHERE id=1").get()
- return {worker,id:user.id.slice(0,8),earned:String(earned),unverified,jobs:jobs.map(x=>({...x,peer:x.peer.slice(0,8),j:x.j.slice(0,8)}))}
+ const civic=db.prepare("SELECT k,substr(n,1,30) n,substr(v,1,150) v FROM civic LIMIT 200").all()
+ const lab=db.prepare("SELECT * FROM lab ORDER BY rowid DESC LIMIT 30").all()
+ const mirrors=db.prepare("SELECT substr(j,1,8) j,skill,state FROM mirror ORDER BY rowid DESC LIMIT 100").all()
+ const offers=c.offers||{}
+ const peers=c.peers.map(p=>p.id.slice(0,8))
+ return {civic,lab,mirrors,offers,peers,worker,id:user.id.slice(0,8),earned:String(earned),unverified,jobs:jobs.map(x=>({...x,peer:x.peer.slice(0,8),j:x.j.slice(0,8)}))}
  }finally{db.close()}
 }
 http.createServer((req,res)=>{
