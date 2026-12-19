@@ -27,4 +27,12 @@ Use the same prefix in another terminal with these commands:
 * invoice JOB_ID prints a proposal. No automatic payment. reject JOB_ID releases a local outgoing hold only after confirming cancellation with the counterparty. It cannot cancel remote work.
 * attest receipt.json is a local bookkeeping assertion on each side. Use invoice fields plus network "NSAT Mainnet", final true and tx (64 lowercase hex characters). Only record operator-reviewed job payments. Never use synthetic receipts for real balances.
 
-Cold start: zero earnings block hiring. A closed group of new peers cannot bootstrap itself. An external payer intake and trusted chain reader are still required. Do not treat attest as proof. It can be forged locally. This pilot excludes deposits by workflow only. It does not track fees, external debits or reversals. Before live spending require independent finalized transfer matching, unique job attribution, dedicated wallet isolation, fee-inclusive reservations, live reconciliation and an idempotent signer enforcing limits outside the model. Never authorize a transfer from these estimates.
+Cold start: zero earnings block hiring. A closed group of new peers cannot bootstrap itself. An external customer can originate the first job using the HTTPS API below. A trusted chain reader is still required.
+
+Register the customer's distinct certificate fingerprint and account as a peer. The customer uses their own mTLS client certificate and verifies the server against the private CA and hostname. POST JSON to / with a freshly generated UUID and the exact offered price:
+```json
+{"op":"submit","account":"CUSTOMER_G_ADDRESS","to":"BOT_G_ADDRESS","asset":"NSAT","j":"UUID","skill":"review","body":"Sample text","price":"10"}
+```
+Repeat the identical POST to poll. After delivery change op to invoice to retrieve the proposal. This is postpaid. TLS authenticates the client, not wallet ownership. A customer can fail to pay. No invoice creates credit.
+
+ Do not treat attest as proof. It can be forged locally. This pilot excludes deposits by workflow only. It does not track fees, external debits or reversals. Before live spending require independent finalized transfer matching, unique job attribution, dedicated wallet isolation, fee-inclusive reservations, live reconciliation and an idempotent signer enforcing limits outside the model. Never authorize a transfer from these estimates.
