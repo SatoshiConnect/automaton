@@ -20,15 +20,29 @@ function seal(n,obj){
 }
 const network='NSAT Mainnet ; October 2026 ; bc3098829fffc717'
 const g=x=>'G'+x.repeat(55)
-let worker,second
-const server=http.createServer((req,res)=>res.end(JSON.stringify(req.url==='/api/chat'?{message:{content:'fixture'}}:
- req.url==='/api/v1/network/status'?{network,gateway:'ok'}:{balance128:'99999',seqnum:'1'})))
+import {governor} from './nsat-world.mjs'
+let mode=governor(null,.5,.2)
+assert.equal(mode.mode,'full')
+mode=governor(mode,.01,.2)
+assert.equal(mode.mode,'pause')
+for(let i=0;i<9;i++)mode=governor(mode,.5,.2)
+assert.equal(mode.mode,'full')
+assert.equal(governor(mode,.5,.1,'light').mode,'light')
+let worker,second,city,block=false
+const server=http.createServer(async(req,res)=>{
+ if(req.url==='/api/chat'&&!block){
+  let raw='';for await(const chunk of req)raw+=chunk
+  const messages=JSON.parse(raw).messages
+  if(messages[1].content.startsWith('Shipment'))return res.end(JSON.stringify({message:{content:messages[0].content.includes('single line')?messages[1].content:'missing'}}))
+ }
+ return block&&req.url==="/api/chat"?undefined:res.end(JSON.stringify(req.url==='/api/chat'?{message:{content:'fixture'}}:
+ req.url==='/api/v1/network/status'?{network,gateway:'ok'}:{balance128:'99999',seqnum:'1'}))})
 try{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
  const port=server.address().port
  execFileSync('openssl',['req','-newkey','rsa:2048','-nodes','-x509','-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-out',path('cert'),'-keyout',path('key')],{stdio:'ignore'})
  const cert=readFileSync(path('cert'))
- const peer={account:g('B'),id:new X509Certificate(cert).fingerprint256}
+ const peer={backup:true,council:true,account:g('B'),id:new X509Certificate(cert).fingerprint256}
  execFileSync('openssl',['req','-newkey','rsa:2048','-nodes','-x509','-days','1','-subj','/CN=node','-addext','subjectAltName=IP:127.0.0.1','-out',path('node'),'-keyout',path('nodekey')],{stdio:'ignore'})
  const free=http.createServer()
  await new Promise(resolve=>free.listen(0,'127.0.0.1',resolve))
@@ -83,7 +97,7 @@ try{
  other.close()
  write('cfg',cfg)
  write('other',{...cfg,port:port2,account:peer.account,db:path('otherdb'),cert:path('cert'),key:path('key'),ca:path('node'),
-  peers:[{id:new X509Certificate(readFileSync(path('node'))).fingerprint256,account:cfg.account}],offers:{review:'20'}})
+  peers:[{backup:true,council:true,url:'https://127.0.0.1:'+target+'/',id:new X509Certificate(readFileSync(path('node'))).fingerprint256,account:cfg.account}],offers:{review:'20'}})
  second=spawn(process.execPath,[script,path('other'),'serve'],{stdio:'inherit'})
  for(let i=0;i<30;i++){await sleep(100);if((await run('market'))[0].offers)break}
  writeFileSync(path('text'),'sample')
@@ -97,6 +111,9 @@ try{
    if((await run('result',outgoing.j)).state==='delivered')break
    await sleep(130);await run('sync',outgoing.j)
  }
+ await run('world','dispute',outgoing.j,'inspect')
+ await assert.rejects(run('prepare-payment',outgoing.j))
+ await run('world','resolve',outgoing.j,'ok')
  const intent=await run('prepare-payment',outgoing.j)
  assert.equal(intent.from,cfg.account)
  assert.equal(intent.submitted,false)
@@ -106,5 +123,41 @@ try{
  await assert.rejects(run('audit'))
  seal('statement',{...statement,timeMs:0,totalDebits:'21'})
  await assert.rejects(run('audit'))
+ const otherRun=async(...args)=>JSON.parse((await promisify(execFile)(process.execPath,[script,path('other'),'world',...args])).stdout)
+ const primary=new X509Certificate(readFileSync(path('node'))).fingerprint256
+ await run('world','publish','lesson','hello')
+ assert.equal((await otherRun('read',primary))[0].v,'hello')
+ await run('world','vote','review')
+ assert.equal((await otherRun('vote','review',primary)).priority,'review')
+ const lesson=await run('world','experiment','review')
+ assert.equal(lesson.selected,1)
+ const tmp=http.createServer()
+ await new Promise(resolve=>tmp.listen(0,'127.0.0.1',resolve))
+ const uiPort=tmp.address().port
+ tmp.close()
+ city=spawn(process.execPath,[fileURLToPath(new URL('./nsat-city.mjs',import.meta.url)),path('cfg'),String(uiPort)],{stdio:'inherit'})
+ await sleep(500)
+ const snapshot=await (await fetch('http://127.0.0.1:'+uiPort+'/state')).json()
+ assert.equal(snapshot.earned,'50')
+ assert.equal(snapshot.lab.length,2)
+ assert.equal(snapshot.civic.find(x=>x.k==='policy').v,'review')
+ assert(!JSON.stringify(snapshot).includes('fixture'))
+ block=true
+ const mirrored=await run('world','mirror',peer.id,'review','sample')
+ for(let i=0;i<100;i++){
+  if((await run('world','lookup',mirrored.j)).state==='working')break
+  await sleep(150)
+ }
+ assert.equal((await run('world','lookup',mirrored.j)).state,'working')
+ const died=new Promise(resolve=>worker.once('exit',resolve))
+ worker.kill('SIGKILL')
+ await died
+ block=false
+ for(let i=0;i<130;i++){
+   if((await otherRun('lookup',mirrored.j)).state==='done')break
+   await sleep(200)
+ }
+ assert.equal((await otherRun('lookup',mirrored.j)).result,'fixture')
+ console.log('PASS primary process killed during inference; standby completed job',mirrored.j)
  console.log('PASS mTLS job, duplicate delivery, deposits, unsigned/owner receipts, settlement, replay, debits, rollback, expiry, concurrent routing, fee reservation and intent replay, service prices and directory')
-}finally{worker?.kill();second?.kill();server.close();rmSync(root,{recursive:true,force:true})}
+}finally{city?.kill();worker?.kill();second?.kill();server.close();rmSync(root,{recursive:true,force:true})}
