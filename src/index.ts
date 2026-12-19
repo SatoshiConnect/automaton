@@ -45,6 +45,15 @@ const VERSION = "0.2.1";
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
 
+  if (args.includes("--nsat-budget")) {
+    if (args.length !== 2 || args[0] !== "--nsat-budget") {
+      throw new Error("Usage: automaton --nsat-budget ledger.json");
+    }
+    const { previewBudget } = await import("./economy/earned-budget.js");
+    console.log(previewBudget(args[1]!));
+    return;
+  }
+
   // ─── CLI Commands ────────────────────────────────────────────
 
   if (args.includes("--version") || args.includes("-v")) {
@@ -64,7 +73,7 @@ Usage:
   automaton --pick-model   Interactively pick the active inference model
   automaton --init         Initialize wallet and config directory
   automaton --provision-nsat-signer  Ask locally for an NSAT key and encrypt it
-  automaton --nsat-signer-status     Show NSAT signer metadata (never the key)
+  automaton --nsat-budget FILE       Estimate earned NSAT budget offline (no transfers)\n  automaton --nsat-signer-status     Show NSAT signer metadata (never the key)
   automaton --provision    Provision Conway API key via SIWE
   automaton --status       Show current automaton status
   automaton --version      Show version

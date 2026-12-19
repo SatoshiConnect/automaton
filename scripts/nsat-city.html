@@ -1,0 +1,101 @@
+<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SatoshiCore • Bot City</title>
+<style>
+*{box-sizing:border-box}body{background:#06141e;color:#effaff;font:15px system-ui;margin:0}main{max-width:1320px;margin:auto;padding:3vw}header,section{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}small,b{color:#73efcf;letter-spacing:1px}h1{font-size:30px;margin:5px 0}h2{margin:6px 0}#status{color:#ffdc88}article,aside,section{background:#0c2331;border:1px solid #214253;border-radius:18px;padding:16px}section{margin:18px 0}section div{flex:1;min-width:120px}strong{display:block;font-size:23px}summary,p,section,footer{color:#aac3d1}strong{color:white}#world{display:grid;grid-template-columns:2fr 1fr;gap:15px}canvas{width:100%;cursor:pointer}button{border:1px solid #325365;color:#c5e1ed;background:#0d2938;padding:8px 12px;border-radius:10px;cursor:pointer;margin:3px}button.active{background:#80ebd3;color:#04242a}#list{max-height:370px;overflow:auto}#list div{padding:11px 0;border-bottom:1px solid #284454;line-height:1.8}footer{padding:16px 0} @media(max-width:810px){#world{grid-template-columns:1fr}article{padding:5px;min-width:0}aside{min-width:0;overflow-wrap:anywhere}nav{display:grid;grid-template-columns:1fr 1fr}h1{font-size:24px}}
+</style>
+<main><header><div><small>SATOSHICORE &nbsp; / &nbsp; AUTOMATON</small><h1>เมืองของบอต</h1></div><div id="status"></div></header>
+<section id="stats"></section>
+<div id="world"><article><canvas width="1080" height="690" id="map"></canvas><nav></nav></article><aside><small>ACTIVITY LOG</small><h2 id="title"></h2><p id="note"></p><div id="list"></div></aside></div>
+<footer id="foot"></footer></main>
+<script>
+const el=x=>document.getElementById(x),canvas=el('map'),g=canvas.getContext('2d')
+const zones=['บ้านพัก','โรงเรียน','มหาวิทยาลัย','โรงงาน','บริษัท','ธนาคาร','ตลาด','โรงพยาบาล','ศาล','สภา','ห้องสมุด','โรงไฟฟ้า','สถานีสื่อสาร','สถิติ','ห้องทดลอง','ศูนย์บัญชาการ']
+function reports(){
+ const {jobs,civic=[],lab=[],mirrors=[],offers={},peers=[]}=data
+ const records=k=>civic.filter(x=>x.k===k).map(x=>x.n+' · '+x.v)
+ const lines=items=>items.map(x=>x.j+' · '+x.skill+' · '+(labels[x.state]||x.state)+(x.price?' · '+x.price+' NSAT':''))
+ const completed=jobs.filter(x=>x.state==='paid')
+ const skills=[...new Set(jobs.map(x=>x.skill))]
+ return [
+ ['ID '+data.id,...lines(jobs.slice(0,5))],
+ skills.map(s=>s+' · ชำระแล้ว '+completed.filter(x=>x.skill===s).length+' / '+jobs.filter(x=>x.skill===s).length),
+ [...records('skill'),...lab.slice(0,2).map(x=>x.skill+' · แบบ '+x.variant+' · '+x.score+'/2')],
+ lines(jobs.filter(x=>x.dir==='in')),
+ [...lines(jobs.filter(x=>x.dir==='out')),...lines(mirrors)],
+ ['ยืนยันสะสม '+data.earned+' NSAT',...lines(jobs.filter(x=>['paid','reserved-payment'].includes(x.state)))],
+ [...Object.entries(offers).map(([k,v])=>k+' · '+v+' NSAT'),...lines(jobs.filter(x=>x.state==='queued'))],
+ ['กู้คืน '+(data.worker?.recovered||0)+' งาน',...lines(jobs.filter(x=>x.state==='failed')),...lines(mirrors.filter(x=>x.state==='failed'))],
+ [...records('case'),...lines(jobs.filter(x=>x.state==='disputed'))],
+ [...records('vote'),...records('policy')],records('public'),
+ records('resource').map(()=>{let m=JSON.parse(civic.find(x=>x.k==='resource').v);return m.mode+' · RAM ว่าง '+Math.round(m.free*100)+'% · รอบ '+m.delay+' ms'}),
+ [...peers.map(x=>'ตั้งค่าไว้ · '+x),...lines(mirrors)],
+ [...new Set(jobs.map(x=>x.state))].map(s=>(labels[s]||s)+' · '+jobs.filter(x=>x.state===s).length),
+ lab.map(x=>x.skill+' · '+x.variant+' · '+x.score+'/2 · '+new Date(x.at).toLocaleTimeString()),
+ [...lines(jobs.filter(x=>['queued','running','disputed','reserved-payment'].includes(x.state))),...lines(mirrors)]
+ ]
+}
+const groups=[['queued'],['running'],['delivered'],['paid','reserved-payment'],['failed','rejected']]
+const words=['รอคิว','ประมวลผล','ส่งมอบแล้ว','ชำระแล้ว','กันงบแล้ว','ล้มเหลว','ปฏิเสธ']
+const labels=Object.fromEntries(groups.flat().map((k,i)=>[k,words[i]]))
+const points=zones.map((_,i)=>{const a=i%4,b=Math.floor(i/4);return [540+(a-b)*141,135+(a+b)*76]})
+const colorsBase=['#fab872','#67e9ce','#7fd1ff','#ba9cff','#ff888c']
+const colors=zones.map((_,i)=>colorsBase[i%5])
+const demo=location.protocol==='file:'
+let data,selected=1,previous=''
+function poly(pts,color){g.beginPath();for(const [x,y] of pts)g.lineTo(x,y);g.closePath();g.fillStyle=color;g.fill()}
+function box(x,y,w,h,c){
+ const a=w/2
+ poly([[x-w,y],[x,y+a],[x,y+a-h],[x-w,y-h]],c);poly([[x+w,y],[x,y+a],[x,y+a-h],[x+w,y-h]],c)
+ poly([[x+w,y],[x,y+a],[x,y+a-h],[x+w,y-h]],'#00132770')
+ poly([[x-w,y-h],[x,y-a-h],[x+w,y-h],[x,y+a-h]],c)
+ poly([[x-w,y-h],[x,y-a-h],[x+w,y-h],[x,y+a-h]],'#ffffff2b')
+}
+function draw(){
+ g.clearRect(0,0,1080,690)
+ for(let r=0;r<13;r++)for(let k=0;k<13;k++){
+ const x=540+40*(k-r),y=99+20*(r+k)
+ box(x,y,39,11,(k===6||r===6)?'#316374':'#184154')
+ if((k===6||r===6)&&k%2===0&&r%2===0)box(x,y-12,6,1,'#8bf7ea')
+ }
+ const summaries=reports();points.forEach(([x,y],i)=>{
+ const c=colors[i],n=summaries[i].length
+ g.save();g.translate(x,y);g.scale(.65,.65);g.translate(-x,-y)
+ box(x,y,113,16,selected===i?c:'#306079');box(x,y-16,101,8,'#123046')
+ for(let k=0;k<3;k++){
+ const X=x+(k-1)*46,Y=y-20+(k===1?-23:0),h=[47,80,54,63,40][i%5]+(k===1?28:0)
+ box(X,Y,37,h,'#34728a');box(X,Y-h,38,7,c)
+ for(let z=12;z<h-5;z+=16)box(X,Y-z,38,4,c)
+ box(X,Y-h-7,19,9,'#23516a')
+ }
+ for(let k=0;k<Math.min(n,5);k++){
+ let X=x-50+k*25,Y=y+27-Math.abs(k-2)*6
+ box(X,Y,11,15,c);box(X,Y-16,13,13,'#e2f6ff');box(X,Y-19,13,6,'#102b40')
+ }
+ g.restore();g.textAlign='center';g.font='bold 19px sans-serif';g.fillStyle=c;g.fillText(zones[i]+' · '+n,x,y+50)
+ })
+}
+function select(i){if(!data?.jobs)return;
+ selected=i;draw()
+ document.querySelectorAll('button').forEach((b,k)=>b.className=i===k?'active':'')
+ el('title').textContent=zones[i]
+ const entries=reports()[i]
+ el('note').textContent=entries.length+' รายการ'
+ el('list').replaceChildren(...(entries.length?entries:['ยังไม่มีข้อมูล']).map(line=>{const d=document.createElement('div');d.textContent=line;return d}))
+}
+zones.forEach((n,i)=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>select(i);document.querySelector('nav').append(b)})
+canvas.onclick=e=>{if(!data?.jobs)return;const x=e.offsetX*1080/canvas.clientWidth,y=e.offsetY*690/canvas.clientHeight
+ select(points.map(([a,b],i)=>[Math.hypot(a-x,b-25-y),i]).sort((a,b)=>a[0]-b[0])[0][1])}
+async function refresh(){
+ if(document.hidden)return
+ try{
+ data=demo?{id:'DEMO',earned:'400',unverified:0,jobs:groups.flat().flatMap((state,i)=>Array.from({length:[3,2,2,4,1,1,1][i]},(_,k)=>({state,skill:['review','summarize','translate-th'][k%3],peer:'BOT-0'+(i+1),price:'100',dir:i===4?'out':'in',j:'D'+i+k})))}:await(await fetch('/state')).json()
+ const age=Date.now()-data.worker?.beat
+ el('status').textContent=demo?'ข้อมูลจำลอง • ไม่มีธุรกรรมจริง':data.id+' • '+(age>=0&&age<20000?'โหนดตอบสนอง':'ไม่พบสัญญาณล่าสุด')
+ el('foot').textContent='แสดงสูงสุด 500 งานล่าสุด • จำนวนเหรียญเป็นหน่วยฐาน NSAT • รายได้สะสมตามหลักฐาน ไม่ใช่ยอดใช้ได้ • หลักฐานไม่ผ่าน '+data.unverified+' รายการ • กู้คืนงานเมื่อเริ่มระบบ '+(data.worker?.recovered||0)+' งาน'
+ const key=JSON.stringify({...data,worker:data.worker?.recovered});if(previous===key)return
+ const metrics=[['งานล่าสุด',data.jobs.length],['กำลังทำ',data.jobs.filter(x=>x.state==='running').length],['ชำระแล้ว',data.jobs.filter(x=>x.state==='paid').length],['รายได้สะสม',BigInt(data.earned).toLocaleString()+' NSAT']]
+ el('stats').replaceChildren(...metrics.map(([name,v])=>{const d=document.createElement('div'),s=document.createElement('strong');s.textContent=v;d.append(name,s);return d}))
+ select(selected);previous=key
+ }catch{el('status').textContent='อ่านข้อมูลไม่ได้ • ภาพล่าสุดอาจล้าสมัย'}
+}
+refresh();if(!demo)setInterval(refresh,5000);document.addEventListener('visibilitychange',refresh)
+</script></html>
