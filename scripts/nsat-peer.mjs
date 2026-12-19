@@ -41,7 +41,7 @@ db.exec(`
 CREATE TABLE IF NOT EXISTS identity(id TEXT PRIMARY KEY,account TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS jobs(j TEXT PRIMARY KEY,dir TEXT,peer TEXT,account TEXT,skill TEXT,price TEXT,body TEXT,result TEXT,state TEXT,tx TEXT UNIQUE);
 `)
-function rows(){return db.prepare('SELECT * FROM jobs').all()}
+function rows(){return db.prepare('SELECT * FROM jobs ORDER BY rowid').all()}
 function job(j){return db.prepare('SELECT * FROM jobs WHERE j=?').get(j)}
 function atomic(fn){
   db.exec('BEGIN IMMEDIATE')
@@ -163,8 +163,9 @@ function incoming(p,m){
   check(x.dir==='in' && x.peer===p.id && x.account===p.account && x.skill===m.skill && x.price===m.price && x.body===m.body)
   return {j:x.j,state:x.state,result:x.result}
 }
-async function work(){
+async function work(workerId){
   const x=atomic(()=>{
+    check(db.prepare('SELECT instance FROM worker WHERE id=1').get()?.instance===workerId)
     const row=db.prepare("SELECT * FROM jobs WHERE dir='in' AND state='queued' ORDER BY rowid LIMIT 1").get()
     if(row)db.prepare("UPDATE jobs SET state='running' WHERE j=?").run(row.j)
     return row
@@ -178,8 +179,8 @@ async function work(){
     check(response.ok)
     const answer=(await response.json()).message.content
     check(typeof answer==='string' && answer.trim() && answer.length<=16000)
-    db.prepare("UPDATE jobs SET state='delivered',result=? WHERE j=?").run(answer,x.j)
-  }catch{db.prepare("UPDATE jobs SET state='failed' WHERE j=?").run(x.j)}
+    db.prepare("UPDATE jobs SET state='delivered',result=? WHERE j=? AND state='running' AND EXISTS(SELECT 1 FROM worker WHERE instance=?)").run(answer,x.j,workerId)
+  }catch{db.prepare("UPDATE jobs SET state='failed' WHERE j=? AND state='running' AND EXISTS(SELECT 1 FROM worker WHERE instance=?)").run(x.j,workerId)}
 }
 
 async function sync(j){
@@ -232,9 +233,32 @@ case 'serve': {
     }catch{res.writeHead(400);res.end('{}')}
   })
   server.requestTimeout=15000
-  server.listen(c.port,c.bind||'127.0.0.1')
+  await new Promise((resolve,reject)=>{
+    server.once('error',reject)
+    server.listen(c.port,c.bind||'127.0.0.1',resolve)
+  })
+  const instance=randomUUID()
+  db.exec('CREATE TABLE IF NOT EXISTS worker(id INTEGER PRIMARY KEY,instance TEXT,beat INTEGER,recovered INTEGER)')
+  atomic(()=>{
+    const last=db.prepare('SELECT * FROM worker WHERE id=1').get()
+    check(!last||Date.now()-last.beat>30000)
+    const recovered=db.prepare("UPDATE jobs SET state='queued' WHERE dir='in' AND state='running'").run().changes
+    db.prepare('INSERT OR REPLACE INTO worker VALUES(1,?,?,?)').run(instance,Date.now(),recovered)
+  })
+  setInterval(()=>{
+    if(!db.prepare('UPDATE worker SET beat=? WHERE id=1 AND instance=?').run(Date.now(),instance).changes)process.exit(1)
+  },5000)
+  let offset=0
+  async function poll(){
+    try{
+      const pending=db.prepare("SELECT j FROM jobs WHERE dir='out' AND state='queued' ORDER BY rowid").all()
+      if(pending.length)await sync(pending[offset++%pending.length].j)
+    }catch{/* Preserve holds when a peer is unreachable. */}
+    setTimeout(poll,15000)
+  }
+  if(c.pollResults===true)void poll()
   const tick=async()=>{
-    try{await work()}catch{console.error('Worker unavailable')}
+    try{await work(instance)}catch{console.error('Worker unavailable')}
     setTimeout(tick,1500)
   }
   await tick()
@@ -243,13 +267,14 @@ case 'serve': {
 case 'route': {
   check(skills.includes(a))
   const limit=units(b)
-  const history=rows().filter(x=>x.dir==='out')
+  const history=rows().filter(x=>x.dir==='out' && x.skill===a && ['paid','rejected'].includes(x.state))
   const options=await Promise.all(c.peers.filter(p=>p.auto===true).map(async p=>{
     try{
       const offer=await send(p,{op:'offers'})
       const price=offer.offers[a]
       check(offer.account===p.account && units(price)<=limit)
-      const score=history.filter(x=>x.peer===p.id).reduce((n,x)=>n+(x.state==='paid'?1:x.state==='rejected'?-1:0),0)
+      const recent=history.filter(x=>x.peer===p.id && x.account===p.account).slice(-30)
+      const score=(1+recent.filter(x=>x.state==='paid').length)/(2+recent.length)
       return {p,price,score}
     }catch{return null}
   }))
